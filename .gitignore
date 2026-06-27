@@ -30,3 +30,51 @@ src/observer/sql/parser/lex_sql.cpp
 src/observer/sql/parser/lex_sql.h
 src/observer/sql/parser/yacc_sql.cpp
 src/observer/sql/parser/yacc_sql.hpp
+
+# Local build output
+/build/
+/build_debug/
+/build_release/
+/cmake-build-*/
+
+# Compiled files
+*.o
+*.a
+*.so
+*.out
+
+# Runtime and crash files
+*.log
+core
+core.*
+
+# IDE files
+.vscode/
+.idea/
+.clangd/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Generated benchmark SQL
+miniob_vector_benchmark_toolkit/benchmark_quick/
+miniob_vector_benchmark_toolkit/benchmark_full/
+miniob_vector_benchmark_toolkit/benchmark_param_light/
+
+# Large benchmark logs
+miniob_vector_benchmark_toolkit/results_full/*.log
+miniob_vector_benchmark_toolkit/results_param_light/*.log
+
+# MiniOB runtime database data
+/miniob/db/
+
+# Runtime files
+core
+core.*
+*.log
+
+# MiniOB observer runtime logs
+observer.log*
+*.log
+*.log.*

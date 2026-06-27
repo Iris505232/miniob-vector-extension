@@ -30,10 +30,6 @@ class IndexScanner;
  * @details 索引可能会有很多种实现，比如B+树、哈希表等，这里定义了一个基类，用于描述索引的基本操作。
  */
 
-/**
- * @brief 索引基类
- * @ingroup Index
- */
 class Index
 {
 public:

@@ -44,10 +44,18 @@ public:
 
   vector<unique_ptr<Expression>> &query_expressions() { return query_expressions_; }
   vector<unique_ptr<Expression>> &group_by() { return group_by_; }
+  vector<unique_ptr<Expression>> &order_by(){ return order_by_; }
+  const vector<unique_ptr<Expression>> &order_by() const{ return order_by_; }
+  vector<bool> &order_by_ascending(){ return order_by_ascending_;}
+  const vector<bool> &order_by_ascending() const{ return order_by_ascending_;}
+  int limit() const { return limit_; }
 
 private:
   vector<unique_ptr<Expression>> query_expressions_;
   vector<Table *>                tables_;
   FilterStmt                    *filter_stmt_ = nullptr;
   vector<unique_ptr<Expression>> group_by_;
+  vector<unique_ptr<Expression>> order_by_;
+  vector<bool>                   order_by_ascending_;
+  int                            limit_ = -1;
 };

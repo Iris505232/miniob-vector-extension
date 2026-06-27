@@ -20,6 +20,9 @@ See the Mulan PSL v2 for more details. */
 #include "common/value.h"
 #include "common/lang/utility.h"
 
+constexpr int VECTOR_DEFAULT_DIM = 2048;
+constexpr int VECTOR_MAX_DIM = 16383;
+constexpr int VECTOR_ELEMENT_SIZE = 4;
 class Expression;
 
 /**
@@ -74,7 +77,18 @@ struct ConditionSqlNode
   RelAttrSqlNode right_attr;     ///< right-hand side attribute if right_is_attr = TRUE 右边的属性
   Value          right_value;    ///< right-hand side value if right_is_attr = FALSE
 };
-
+/**
+ * @brief ORDER BY 中的一个排序项
+ *
+ * 例如：
+ *   ORDER BY id ASC
+ *   ORDER BY DISTANCE(...) DESC
+ */
+struct OrderBySqlNode
+{
+  unique_ptr<Expression> expression;
+  bool                   ascending = true;
+};
 /**
  * @brief 描述一个select语句
  * @ingroup SQLParser
@@ -92,8 +106,9 @@ struct SelectSqlNode
   vector<string>                 relations;    ///< 查询的表
   vector<ConditionSqlNode>       conditions;   ///< 查询条件，使用AND串联起来多个条件
   vector<unique_ptr<Expression>> group_by;     ///< group by clause
+  vector<OrderBySqlNode> order_by;             ///order by排序项
+  int limit = -1;
 };
-
 /**
  * @brief 算术表达式计算的语法树
  * @ingroup SQLParser
@@ -149,6 +164,17 @@ struct AttrInfoSqlNode
 };
 
 /**
+ *@brief 改变表的语法树
+*/
+struct AlterTableSqlNode
+{
+  string relation_name;
+  int alter_type; //0表示add，1表示drop, 2重命名，3更换类型
+  AttrInfoSqlNode attr_info; //用于add
+  string new_column_name; //用于rename新名字
+  string column_name; //用于drop和rename旧名字;
+};
+/**
  * @brief 描述一个create table语句
  * @ingroup SQLParser
  * @details 这里也做了很多简化。
@@ -180,7 +206,26 @@ struct AnalyzeTableSqlNode
 {
   string relation_name;  ///< 要分析的表名
 };
+/**
+ * @brief CREATE VECTOR INDEX 的 WITH 参数
+ */
+struct VectorIndexOptionsSqlNode
+{
+  string index_type    = "ivfflat";
+  string distance_type = "l2_distance";
 
+  int lists  = 245;
+  int probes = 5;
+
+  /**
+   * 标记某个参数是否由用户显式指定。
+   * 合并多个选项时，只覆盖实际出现的字段。
+   */
+  bool has_index_type    = false;
+  bool has_distance_type = false;
+  bool has_lists         = false;
+  bool has_probes        = false;
+};
 /**
  * @brief 描述一个create index语句
  * @ingroup SQLParser
@@ -189,11 +234,35 @@ struct AnalyzeTableSqlNode
  */
 struct CreateIndexSqlNode
 {
-  string index_name;      ///< Index name
-  string relation_name;   ///< Relation name
-  string attribute_name;  ///< Attribute name
-};
+  string index_name;
+  string relation_name;
+  string attribute_name;
 
+  /**
+   * false：普通 B+ 树索引
+   * true：IVF_Flat 向量索引
+   */
+  bool is_vector_index = false;
+
+  /**
+   * 当前仅支持 ivfflat。
+   */
+  string index_type = "ivfflat";
+
+  /**
+   * 距离类型：
+   * l2_distance
+   * cosine_distance
+   * inner_product
+   */
+  string distance_type = "l2_distance";
+
+  /**
+   * 指导书要求的默认值。
+   */
+  int lists  = 245;
+  int probes = 5;
+};
 /**
  * @brief 描述一个drop index语句
  * @ingroup SQLParser
@@ -292,6 +361,7 @@ enum SqlCommandFlag
   SCF_HELP,
   SCF_EXIT,
   SCF_EXPLAIN,
+  SCF_ALTER_TABLE,
   SCF_SET_VARIABLE,  ///< 设置变量
 };
 /**
@@ -305,6 +375,7 @@ public:
   ErrorSqlNode        error;
   CalcSqlNode         calc;
   SelectSqlNode       selection;
+  AlterTableSqlNode   alter_table;
   InsertSqlNode       insertion;
   DeleteSqlNode       deletion;
   UpdateSqlNode       update;
@@ -331,6 +402,7 @@ class ParsedSqlResult
 {
 public:
   void add_sql_node(unique_ptr<ParsedSqlNode> sql_node);
+
 
   vector<unique_ptr<ParsedSqlNode>> &sql_nodes() { return sql_nodes_; }
 

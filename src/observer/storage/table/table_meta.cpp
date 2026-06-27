@@ -110,6 +110,100 @@ RC TableMeta::add_index(const IndexMeta &index)
   return RC::SUCCESS;
 }
 
+RC TableMeta::add_field(const char *name, AttrType type, int len) {
+  // 1. 修正：遍历检查重复
+  for (const auto &f : fields_) {
+    if (strcmp(f.name(), name) == 0) return RC::SCHEMA_TABLE_EXIST; 
+  }
+
+  int offset = record_size_;
+  
+  // 2. 修正：第二个参数传 type，一共 6 个参数
+  FieldMeta field(name, type, offset, len, true, (int)fields_.size());
+  fields_.push_back(field);
+
+  record_size_ += len;
+  printf("DEBUG: TableMeta::add_field, current fields size=%d\n", (int)fields_.size());
+  return RC::SUCCESS;
+}
+
+RC TableMeta::drop_field(const char *name) {
+  int target_index = -1;
+  int field_len = 0;
+
+  // 1. 查找要删除的列
+  for (int i = 0; i < (int)fields_.size(); i++) {
+    if (strcmp(fields_[i].name(), name) == 0) {
+      target_index = i;
+      field_len = fields_[i].len(); // 这里赋值了
+      break;
+    }
+  }
+
+  if (target_index == -1) {
+    return RC::SCHEMA_FIELD_NOT_EXIST;
+  }
+
+  // 2. 从向量中移除该列
+  fields_.erase(fields_.begin() + target_index);
+
+  // 3. 【核心修复】使用 field_len 来更新后续列的偏移量
+  for (int i = target_index; i < (int)fields_.size(); i++) {
+    const FieldMeta &old_f = fields_[i];
+    // 每一个后续列的 offset 都要减去被删除列的长度 (field_len)
+    // 每一个列的 ID 都要重新设置为当前索引 i
+    fields_[i] = FieldMeta(old_f.name(), 
+                           old_f.type(), 
+                           old_f.offset() - field_len, // 正确使用了 field_len
+                           old_f.len(), 
+                           true, 
+                           i);
+  }
+
+  // 4. 更新总记录长度 (再次使用了 field_len)
+  record_size_ -= field_len;
+
+  return RC::SUCCESS;
+}
+
+RC TableMeta::rename_field(const char *old_name, const char *new_name) {
+  for (int i = 0; i < (int)fields_.size(); i++) {
+    if (strcmp(fields_[i].name(), old_name) == 0) {
+      const FieldMeta &old_f = fields_[i];
+      fields_[i] = FieldMeta(new_name, old_f.type(), old_f.offset(), old_f.len(), true, i);
+      return RC::SUCCESS;
+    }
+  }
+  return RC::SCHEMA_FIELD_NOT_EXIST;
+}
+RC TableMeta::modify_field(const char *name, AttrType new_type, int new_len) {
+  int target_index = -1;
+  int old_len = 0;
+
+  for (int i = 0; i < (int)fields_.size(); i++) {
+    if (strcmp(fields_[i].name(), name) == 0) {
+      target_index = i;
+      old_len = fields_[i].len();
+      break;
+    }
+  }
+  if (target_index == -1) return RC::SCHEMA_FIELD_NOT_EXIST;
+
+  // 1. 更新当前列
+  fields_[target_index] = FieldMeta(name, new_type, fields_[target_index].offset(), new_len, true, target_index);
+
+  // 2. 重新计算后续所有列的偏移量
+  int diff = new_len - old_len;
+  for (int i = target_index + 1; i < (int)fields_.size(); i++) {
+    const FieldMeta &f = fields_[i];
+    fields_[i] = FieldMeta(f.name(), f.type(), f.offset() + diff, f.len(), true, i);
+  }
+
+  // 3. 更新总大小
+  record_size_ += diff;
+  return RC::SUCCESS;
+}
+
 const char *TableMeta::name() const { return name_.c_str(); }
 
 const FieldMeta *TableMeta::trx_field() const { return &fields_[0]; }

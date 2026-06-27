@@ -40,6 +40,10 @@ public:
       StorageEngine storage_engine);
 
   RC add_index(const IndexMeta &index);
+  RC add_field(const char *name, AttrType type, int len);
+  RC drop_field(const char *name);
+  RC rename_field(const char* old_name, const char *new_name);
+  RC modify_field(const char *name, AttrType new_type, int new_len);
 
 public:
   int32_t             table_id() const { return table_id_; }

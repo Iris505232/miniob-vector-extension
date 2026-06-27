@@ -22,15 +22,43 @@ See the Mulan PSL v2 for more details. */
 
 RC CreateIndexExecutor::execute(SQLStageEvent *sql_event)
 {
-  Stmt    *stmt    = sql_event->stmt();
-  Session *session = sql_event->session_event()->session();
-  ASSERT(stmt->type() == StmtType::CREATE_INDEX,
-      "create index executor can not run this command: %d",
+  Stmt *stmt = sql_event->stmt();
+
+  Session *session =
+      sql_event->session_event()->session();
+
+  ASSERT(
+      stmt->type() == StmtType::CREATE_INDEX,
+      "create index executor cannot run command: %d",
       static_cast<int>(stmt->type()));
 
-  CreateIndexStmt *create_index_stmt = static_cast<CreateIndexStmt *>(stmt);
+  auto *create_index_stmt =
+      static_cast<CreateIndexStmt *>(stmt);
 
-  Trx   *trx   = session->current_trx();
-  Table *table = create_index_stmt->table();
-  return table->create_index(trx, create_index_stmt->field_meta(), create_index_stmt->index_name().c_str());
+  Trx *trx = session->current_trx();
+
+  Table *table =
+      create_index_stmt->table();
+
+  /*
+   * 普通索引走原来的 B+Tree 创建逻辑。
+   */
+  if (!create_index_stmt->is_vector_index()) {
+    return table->create_index(
+        trx,
+        create_index_stmt->field_meta(),
+        create_index_stmt->index_name().c_str());
+  }
+
+  /*
+   * IVF_Flat 向量索引走新接口。
+   */
+  return table->create_vector_index(
+      trx,
+      create_index_stmt->field_meta(),
+      create_index_stmt->index_name().c_str(),
+      create_index_stmt->index_type().c_str(),
+      create_index_stmt->distance_type().c_str(),
+      create_index_stmt->lists(),
+      create_index_stmt->probes());
 }

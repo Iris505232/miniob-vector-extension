@@ -85,7 +85,9 @@ RC ExpressionBinder::bind_expression(unique_ptr<Expression> &expr, vector<unique
     case ExprType::ARITHMETIC: {
       return bind_arithmetic_expression(expr, bound_expressions);
     } break;
-
+    case ExprType::FUNCTION: {
+      return bind_function_expression(expr, bound_expressions);
+    } break;
     case ExprType::AGGREGATION: {
       ASSERT(false, "shouldn't be here");
     } break;
@@ -348,6 +350,111 @@ RC ExpressionBinder::bind_arithmetic_expression(
   unique_ptr<Expression> &right = child_bound_expressions[0];
   if (right.get() != right_expr.get()) {
     right_expr.reset(right.release());
+  }
+
+  bound_expressions.emplace_back(std::move(expr));
+  return RC::SUCCESS;
+}
+RC ExpressionBinder::bind_function_expression(
+    unique_ptr<Expression> &expr,
+    vector<unique_ptr<Expression>> &bound_expressions)
+{
+  if (expr == nullptr) {
+    return RC::SUCCESS;
+  }
+
+  auto *function_expr =
+      static_cast<FunctionExpr *>(expr.get());
+
+  vector<unique_ptr<Expression>> &arguments =
+      function_expr->arguments();
+
+  // 递归绑定每一个函数参数
+  for (unique_ptr<Expression> &argument : arguments) {
+    vector<unique_ptr<Expression>> bound_arguments;
+
+    RC rc =
+        bind_expression(argument, bound_arguments);
+
+    if (rc != RC::SUCCESS) {
+      LOG_WARN(
+          "failed to bind function argument. rc=%s",
+          strrc(rc));
+      return rc;
+    }
+
+    // 一个普通函数参数必须绑定为一个表达式。
+    // 星号之类可能展开成多个字段，因此不允许作为普通函数参数。
+    if (bound_arguments.size() != 1) {
+      LOG_WARN(
+          "invalid bound function argument count: %d",
+          static_cast<int>(bound_arguments.size()));
+      return RC::INVALID_ARGUMENT;
+    }
+
+    argument = std::move(bound_arguments[0]);
+  }
+
+  // 完成绑定后，才能正确读取 FieldExpr 的类型
+  switch (function_expr->function_type()) {
+    case FunctionExpr::Type::VECTOR_TO_STRING: {
+      if (arguments.size() != 1) {
+        LOG_WARN(
+            "VECTOR_TO_STRING expects one argument");
+        return RC::INVALID_ARGUMENT;
+      }
+
+      if (arguments[0]->value_type() !=
+          AttrType::VECTORS) {
+        LOG_WARN(
+            "VECTOR_TO_STRING argument must be VECTOR, but got %s",
+            attr_type_to_string(
+                arguments[0]->value_type()));
+        return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+      }
+    } break;
+
+    case FunctionExpr::Type::DISTANCE: {
+      if (arguments.size() != 3) {
+        LOG_WARN(
+            "DISTANCE expects three arguments");
+        return RC::INVALID_ARGUMENT;
+      }
+
+      if (arguments[0]->value_type() !=
+              AttrType::VECTORS ||
+          arguments[1]->value_type() !=
+              AttrType::VECTORS) {
+        LOG_WARN(
+            "the first two DISTANCE arguments must be VECTOR");
+        return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+      }
+
+      if (arguments[2]->value_type() !=
+          AttrType::CHARS) {
+        LOG_WARN(
+            "the third DISTANCE argument must be CHAR");
+        return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+      }
+
+      // 能在绑定阶段确定长度时，提前检查一次维度。
+      // 执行阶段仍然必须再次检查。
+      const int left_length =
+          arguments[0]->value_length();
+
+      const int right_length =
+          arguments[1]->value_length();
+
+      if (left_length > 0 &&
+          right_length > 0 &&
+          left_length != right_length) {
+        LOG_WARN(
+            "DISTANCE vector dimension mismatch. left_len=%d, right_len=%d",
+            left_length,
+            right_length);
+        return RC::INVALID_ARGUMENT;
+      }
+    } break;
   }
 
   bound_expressions.emplace_back(std::move(expr));

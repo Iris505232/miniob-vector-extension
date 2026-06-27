@@ -7,6 +7,7 @@
 
 #include "common/log/log.h"
 #include "common/lang/string.h"
+#include "common/type/vector_type.h"
 #include "sql/parser/parse_defs.h"
 #include "sql/parser/yacc_sql.hpp"
 #include "sql/parser/lex_sql.h"
@@ -64,6 +65,12 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 
 //标识tokens
 %token  SEMICOLON
+        ALTER
+        ADD
+        COLUMN
+        RENAME
+        TO
+        MODIFY
         BY
         CREATE
         DROP
@@ -74,6 +81,14 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
         CALC
         SELECT
         DESC
+        ORDER
+        AS
+        ASC
+        LIMIT
+        WITH
+        TYPE
+        LISTS
+        PROBES
         SHOW
         SYNC
         INSERT
@@ -89,6 +104,9 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
         STRING_T
         FLOAT_T
         VECTOR_T
+        STRING_TO_VECTOR
+        VECTOR_TO_STRING
+        DISTANCE
         HELP
         EXIT
         DOT //QUOTE
@@ -126,6 +144,9 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
   enum CompOp                                comp;
   RelAttrSqlNode *                           rel_attr;
   vector<AttrInfoSqlNode> *                  attr_infos;
+  OrderBySqlNode *                           order_by_item;
+  vector<OrderBySqlNode> *                   order_by_list;
+  VectorIndexOptionsSqlNode *                vector_index_options;
   AttrInfoSqlNode *                          attr_info;
   Expression *                               expression;
   vector<unique_ptr<Expression>> *           expression_list;
@@ -144,6 +165,9 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %destructor { delete $$; } <rel_attr>
 %destructor { delete $$; } <attr_infos>
 %destructor { delete $$; } <expression>
+%destructor { delete $$; } <order_by_item>
+%destructor { delete $$; } <order_by_list>
+%destructor { delete $$; } <vector_index_options>
 %destructor { delete $$; } <expression_list>
 %destructor { delete $$; } <value_list>
 %destructor { delete $$; } <condition_list>
@@ -162,6 +186,11 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %type <condition>           condition
 %type <value>               value
 %type <number>              number
+%type <number>              order_direction
+%type <number>              limit_clause
+%type <vector_index_options> vector_index_options
+%type <vector_index_options> vector_index_option_list
+%type <vector_index_options> vector_index_option
 %type <cstring>             relation
 %type <comp>                comp_op
 %type <rel_attr>            rel_attr
@@ -176,8 +205,13 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %type <relation_list>       rel_list
 %type <expression>          expression
 %type <expression>          aggregate_expression
+%type <expression>          select_expression
 %type <expression_list>     expression_list
 %type <expression_list>     group_by
+%type <expression_list>     select_expression_list
+%type <order_by_item>       order_by_item
+%type <order_by_list>       order_by_list
+%type <order_by_list>       order_by
 %type <cstring>             fields_terminated_by
 %type <cstring>             enclosed_by
 %type <sql_node>            calc_stmt
@@ -202,6 +236,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %type <sql_node>            help_stmt
 %type <sql_node>            exit_stmt
 %type <sql_node>            command_wrapper
+%type <sql_node>            alter_table_stmt
 // commands should be a list but I use a single command instead
 %type <sql_node>            commands
 
@@ -239,6 +274,7 @@ command_wrapper:
   | set_variable_stmt
   | help_stmt
   | exit_stmt
+  | alter_table_stmt
     ;
 
 exit_stmt:      
@@ -302,17 +338,213 @@ desc_table_stmt:
     }
     ;
 
-create_index_stmt:    /*create index 语句的语法解析树*/
+create_index_stmt:
     CREATE INDEX ID ON ID LBRACE ID RBRACE
     {
+      /*
+       * 普通 B+Tree 索引：
+       *
+       * CREATE INDEX idx_name ON table_name(field_name)
+       */
       $$ = new ParsedSqlNode(SCF_CREATE_INDEX);
-      CreateIndexSqlNode &create_index = $$->create_index;
-      create_index.index_name = $3;
-      create_index.relation_name = $5;
-      create_index.attribute_name = $7;
+
+      CreateIndexSqlNode &create_index =
+          $$->create_index;
+
+      create_index.index_name =
+          $3;
+
+      create_index.relation_name =
+          $5;
+
+      create_index.attribute_name =
+          $7;
+
+      create_index.is_vector_index =
+          false;
+    }
+    |
+    CREATE VECTOR_T INDEX ID ON ID
+    LBRACE ID RBRACE vector_index_options
+    {
+      /*
+       * IVF_Flat 向量索引：
+       *
+       * CREATE VECTOR INDEX idx_name
+       * ON table_name(field_name)
+       * WITH (...)
+       */
+      $$ = new ParsedSqlNode(SCF_CREATE_INDEX);
+
+      CreateIndexSqlNode &create_index =
+          $$->create_index;
+
+      create_index.index_name =
+          $4;
+
+      create_index.relation_name =
+          $6;
+
+      create_index.attribute_name =
+          $8;
+
+      create_index.is_vector_index =
+          true;
+
+      if ($10 != nullptr) {
+        create_index.index_type =
+            $10->index_type;
+
+        create_index.distance_type =
+            $10->distance_type;
+
+        create_index.lists =
+            $10->lists;
+
+        create_index.probes =
+            $10->probes;
+
+        delete $10;
+      }
+    }
+    ;
+/**
+ * 可选的 IVF_Flat 参数。
+ *
+ * 支持：
+ *   CREATE VECTOR INDEX ... ON t(v)
+ *
+ * 也支持：
+ *   CREATE VECTOR INDEX ... ON t(v)
+ *   WITH (...)
+ */
+vector_index_options:
+    /* empty */
+    {
+      /*
+       * 没有 WITH 时使用默认参数：
+       * type     = ivfflat
+       * distance = l2_distance
+       * lists    = 245
+       * probes   = 5
+       */
+      $$ = new VectorIndexOptionsSqlNode;
+    }
+    |
+    WITH LBRACE vector_index_option_list RBRACE
+    {
+      $$ = $3;
     }
     ;
 
+/**
+ * 多个参数组成的列表。
+ *
+ * 例如：
+ *   distance=l2_distance,
+ *   type=ivfflat,
+ *   lists=10,
+ *   probes=2
+ */
+vector_index_option_list:
+    vector_index_option
+    {
+      $$ = $1;
+    }
+    |
+    vector_index_option_list COMMA vector_index_option
+    {
+      $$ = $1;
+
+      /*
+       * 只合并右侧真正出现的参数，
+       * 避免默认值覆盖已经解析的配置。
+       */
+      if ($3->has_index_type) {
+        $$->index_type =
+            $3->index_type;
+
+        $$->has_index_type =
+            true;
+      }
+
+      if ($3->has_distance_type) {
+        $$->distance_type =
+            $3->distance_type;
+
+        $$->has_distance_type =
+            true;
+      }
+
+      if ($3->has_lists) {
+        $$->lists =
+            $3->lists;
+
+        $$->has_lists =
+            true;
+      }
+
+      if ($3->has_probes) {
+        $$->probes =
+            $3->probes;
+
+        $$->has_probes =
+            true;
+      }
+
+      delete $3;
+    }
+    ;
+
+/**
+ * 单个 WITH 参数。
+ */
+vector_index_option:
+    DISTANCE EQ ID
+    {
+      $$ = new VectorIndexOptionsSqlNode;
+
+      $$->distance_type =
+          $3;
+
+      $$->has_distance_type =
+          true;
+    }
+    |
+    TYPE EQ ID
+    {
+      $$ = new VectorIndexOptionsSqlNode;
+
+      $$->index_type =
+          $3;
+
+      $$->has_index_type =
+          true;
+    }
+    |
+    LISTS EQ NUMBER
+    {
+      $$ = new VectorIndexOptionsSqlNode;
+
+      $$->lists =
+          $3;
+
+      $$->has_lists =
+          true;
+    }
+    |
+    PROBES EQ NUMBER
+    {
+      $$ = new VectorIndexOptionsSqlNode;
+
+      $$->probes =
+          $3;
+
+      $$->has_probes =
+          true;
+    }
+    ;
+    
 drop_index_stmt:      /*drop index 语句的语法解析树*/
     DROP INDEX ID ON ID
     {
@@ -341,7 +573,50 @@ create_table_stmt:    /*create table 语句的语法解析树*/
       }
     }
     ;
-    
+
+alter_table_stmt:     /*alter table 语句的语法解析树*/
+    ALTER TABLE ID ADD COLUMN attr_def
+    {
+        // 这里的逻辑是构造一个 ParsedSqlNode，并将 flag 设为 SCF_ALTER_TABLE
+        $$ = new ParsedSqlNode(SCF_ALTER_TABLE);
+        AlterTableSqlNode &alter_table = $$ -> alter_table;
+        alter_table.relation_name = $3;
+        alter_table.alter_type = 0; //0 代表ADD
+
+        alter_table.attr_info = *$6;
+        delete $6;
+    }
+    |
+    ALTER TABLE ID DROP COLUMN ID
+    {
+      $$ = new ParsedSqlNode(SCF_ALTER_TABLE);
+      AlterTableSqlNode &alter_table = $$->alter_table;
+      alter_table.relation_name = $3; // 获取表名
+      alter_table.alter_type = 1;     // 1 代表 DROP
+      alter_table.column_name = $6;   // 获取要删除的列名
+    }
+    |
+    /* ALTER TABLE t1 RENAME COLUMN old_col TO new_col */
+    ALTER TABLE ID RENAME COLUMN ID TO ID
+    {
+      $$ = new ParsedSqlNode(SCF_ALTER_TABLE);
+      $$->alter_table.relation_name = $3;
+      $$->alter_table.alter_type = 2; // 2: RENAME
+      $$->alter_table.column_name = $6;
+      $$->alter_table.new_column_name = $8;
+    }
+    |
+    /* ALTER TABLE t1 MODIFY COLUMN col1 char(20) */
+    ALTER TABLE ID MODIFY COLUMN attr_def
+    {
+      $$ = new ParsedSqlNode(SCF_ALTER_TABLE);
+      $$->alter_table.relation_name = $3;
+      $$->alter_table.alter_type = 3; // 3: MODIFY
+      $$->alter_table.attr_info = *$6;
+      delete $6;
+    }
+    ;
+
 attr_def_list:
     attr_def
     {
@@ -358,7 +633,33 @@ attr_def_list:
     ;
     
 attr_def:
-    ID type LBRACE number RBRACE 
+    ID VECTOR_T LBRACE NUMBER RBRACE
+    {
+      $$ = new AttrInfoSqlNode;
+      $$->type = AttrType::VECTORS;
+      $$->name = $1;
+
+    // 让语法解析成功，在 CreateTableStmt 中做正式校验。
+    // 使用 length=0 表示非法维度，避免整数乘法溢出。
+    if ($4 <= 0 || $4 > VECTOR_MAX_DIM) {
+      $$->length = 0;
+    } else {
+      $$->length = $4 * VECTOR_ELEMENT_SIZE;
+    }
+    }
+    | ID VECTOR_T LBRACE RBRACE
+    {
+      yyerror(&@$, sql_string, sql_result, scanner, "VECTOR() requires dimension");
+      YYERROR;
+    }
+    | ID VECTOR_T
+    {
+      $$ = new AttrInfoSqlNode;
+      $$->type = AttrType::VECTORS;
+      $$->name = $1;
+      $$->length = VECTOR_DEFAULT_DIM * VECTOR_ELEMENT_SIZE;
+    }
+    | ID type LBRACE number RBRACE
     {
       $$ = new AttrInfoSqlNode;
       $$->type = (AttrType)$2;
@@ -446,6 +747,21 @@ value:
       $$ = new Value(tmp);
       free(tmp);
     }
+    | STRING_TO_VECTOR LBRACE SSS RBRACE
+    {
+      char *tmp = common::substr($3, 1, strlen($3) - 2);
+
+      $$ = new Value;
+      RC rc = $$->set_vector_from_string(tmp);
+
+      free(tmp);
+
+      if (rc != RC::SUCCESS) {
+        // 不把合法的函数调用误报为 SQL 语法错误。
+        // 使用零长度 VECTOR，将错误交给 InsertStmt 或 FilterStmt。
+        $$->set_vector(nullptr, 0);
+      }
+    }
     ;
 storage_format:
     /* empty */
@@ -482,10 +798,12 @@ update_stmt:      /*  update 语句的语法解析树*/
       }
     }
     ;
-select_stmt:        /*  select 语句的语法解析树*/
-    SELECT expression_list FROM rel_list where group_by
+select_stmt:
+    SELECT select_expression_list FROM rel_list
+    where group_by order_by limit_clause
     {
       $$ = new ParsedSqlNode(SCF_SELECT);
+
       if ($2 != nullptr) {
         $$->selection.expressions.swap(*$2);
         delete $2;
@@ -505,6 +823,13 @@ select_stmt:        /*  select 语句的语法解析树*/
         $$->selection.group_by.swap(*$6);
         delete $6;
       }
+
+      if ($7 != nullptr) {
+        $$->selection.order_by.swap(*$7);
+        delete $7;
+      }
+
+      $$->selection.limit = $8;
     }
     ;
 calc_stmt:
@@ -515,7 +840,44 @@ calc_stmt:
       delete $2;
     }
     ;
+/**
+ * SELECT 列表达式。
+ *
+ * 普通 expression 不负责别名；
+ * 只有 SELECT 输出列允许使用 AS。
+ */
+select_expression:
+    expression
+    {
+      $$ = $1;
+    }
+    | expression AS ID
+    {
+      $$ = $1;
 
+      // Expression::set_name 会复制字符串内容，
+      // 所以扫描器稍后释放 $3 不会造成悬空引用。
+      $$->set_name($3);
+    }
+    ;
+
+select_expression_list:
+    select_expression
+    {
+      $$ = new vector<unique_ptr<Expression>>;
+      $$->emplace_back($1);
+    }
+    | select_expression COMMA select_expression_list
+    {
+      if ($3 != nullptr) {
+        $$ = $3;
+      } else {
+        $$ = new vector<unique_ptr<Expression>>;
+      }
+
+      $$->emplace($$->begin(), $1);
+    }
+    ;
 expression_list:
     expression
     {
@@ -554,6 +916,30 @@ expression:
     }
     | '*' {
       $$ = new StarExpr();
+    }
+    | VECTOR_TO_STRING LBRACE expression RBRACE
+    {
+      vector<unique_ptr<Expression>> arguments;
+      arguments.emplace_back($3);
+
+      $$ = new FunctionExpr(
+          FunctionExpr::Type::VECTOR_TO_STRING,
+          std::move(arguments));
+
+      $$->set_name(token_name(sql_string, &@$));
+    }
+    | DISTANCE LBRACE expression COMMA expression COMMA expression RBRACE
+    {
+      vector<unique_ptr<Expression>> arguments;
+      arguments.emplace_back($3);
+      arguments.emplace_back($5);
+      arguments.emplace_back($7);
+
+      $$ = new FunctionExpr(
+          FunctionExpr::Type::DISTANCE,
+          std::move(arguments));
+
+      $$->set_name(token_name(sql_string, &@$));
     }
     | value {
       $$ = new ValueExpr(*$1);
@@ -696,6 +1082,87 @@ comp_op:
     ;
 
 // your code here
+/**
+ * ORDER BY 排序方向。
+ *
+ * 不写方向时默认升序。
+ */
+order_direction:
+    /* empty */
+    {
+      $$ = 1;
+    }
+    | ASC
+    {
+      $$ = 1;
+    }
+    | DESC
+    {
+      $$ = 0;
+    }
+    ;
+
+/**
+ * 一个 ORDER BY 排序项。
+ */
+order_by_item:
+    expression order_direction
+    {
+      $$ = new OrderBySqlNode;
+      $$->expression.reset($1);
+      $$->ascending = ($2 != 0);
+    }
+    ;
+
+/**
+ * 多个排序项：
+ * ORDER BY a ASC, b DESC
+ */
+order_by_list:
+    order_by_item
+    {
+      $$ = new vector<OrderBySqlNode>;
+      $$->emplace_back(std::move(*$1));
+      delete $1;
+    }
+    | order_by_item COMMA order_by_list
+    {
+      if ($3 != nullptr) {
+        $$ = $3;
+      } else {
+        $$ = new vector<OrderBySqlNode>;
+      }
+
+      $$->insert($$->begin(), std::move(*$1));
+      delete $1;
+    }
+    ;
+
+/**
+ * 可选的 ORDER BY 子句。
+ */
+order_by:
+    /* empty */
+    {
+      $$ = nullptr;
+    }
+    | ORDER BY order_by_list
+    {
+      $$ = $3;
+    }
+    ;
+
+limit_clause:
+    /* empty */
+    {
+      $$ = -1;
+    }
+    | LIMIT NUMBER
+    {
+      $$ = $2;
+    }
+    ;
+
 group_by:
     /* empty */
     {

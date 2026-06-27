@@ -14,6 +14,11 @@ See the Mulan PSL v2 for more details. */
 
 #include "common/value.h"
 
+#include <cctype>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
 #include "common/lang/comparator.h"
 #include "common/lang/exception.h"
 #include "common/lang/sstream.h"
@@ -40,7 +45,18 @@ Value::Value(const Value &other)
     case AttrType::CHARS: {
       set_string_from_other(other);
     } break;
-
+    case AttrType::VECTORS: {
+      if (other.value_.pointer_value_ != nullptr && other.length_ > 0){
+        this -> own_data_ = true;
+        this -> value_.pointer_value_ = new char[other.length_];
+        memcpy(this->value_.pointer_value_, other.value_.pointer_value_, other.length_);
+      }
+      else{
+        this -> own_data_ = false;
+        this -> value_.pointer_value_ = nullptr;
+        this -> length_ = 0;
+      }
+    } break;
     default: {
       this->value_ = other.value_;
     } break;
@@ -63,12 +79,26 @@ Value &Value::operator=(const Value &other)
     return *this;
   }
   reset();
+
   this->attr_type_ = other.attr_type_;
   this->length_    = other.length_;
   this->own_data_  = other.own_data_;
+
   switch (this->attr_type_) {
     case AttrType::CHARS: {
       set_string_from_other(other);
+    } break;
+
+    case AttrType::VECTORS: {
+      if (other.value_.pointer_value_ != nullptr && other.length_ > 0) {
+        this->own_data_ = true;
+        this->value_.pointer_value_ = new char[other.length_];
+        memcpy(this->value_.pointer_value_, other.value_.pointer_value_, other.length_);
+      } else {
+        this->own_data_ = false;
+        this->value_.pointer_value_ = nullptr;
+        this->length_ = 0;
+      }
     } break;
 
     default: {
@@ -97,6 +127,7 @@ void Value::reset()
 {
   switch (attr_type_) {
     case AttrType::CHARS:
+    case AttrType::VECTORS:
       if (own_data_ && value_.pointer_value_ != nullptr) {
         delete[] value_.pointer_value_;
         value_.pointer_value_ = nullptr;
@@ -115,6 +146,9 @@ void Value::set_data(char *data, int length)
   switch (attr_type_) {
     case AttrType::CHARS: {
       set_string(data, length);
+    } break;
+    case AttrType::VECTORS: {
+      set_vector_binary(data, length);
     } break;
     case AttrType::INTS: {
       value_.int_value_ = *(int *)data;
@@ -206,6 +240,9 @@ void Value::set_value(const Value &value)
     case AttrType::BOOLEANS: {
       set_boolean(value.get_boolean());
     } break;
+    case AttrType::VECTORS: {
+      set_vector_binary(value.data(), value.length());
+    }break;
     default: {
       ASSERT(false, "got an invalid value type");
     } break;
@@ -225,9 +262,11 @@ void Value::set_string_from_other(const Value &other)
 char *Value::data() const
 {
   switch (attr_type_) {
-    case AttrType::CHARS: {
+    case AttrType::CHARS: 
+    case AttrType::VECTORS: {
       return value_.pointer_value_;
     } break;
+
     default: {
       return (char *)&value_;
     } break;
@@ -348,4 +387,139 @@ bool Value::get_boolean() const
     }
   }
   return false;
+}
+
+void Value::set_vector(const float *data, int dim)
+{
+  reset();
+
+  attr_type_ = AttrType::VECTORS;
+
+  if (data == nullptr || dim <= 0) {
+    length_ = 0;
+    value_.pointer_value_ = nullptr;
+    own_data_ = false;
+    return;
+  }
+
+  length_ = dim * static_cast<int>(sizeof(float));
+  own_data_ = true;
+
+  value_.pointer_value_ = new char[length_];
+  memcpy(value_.pointer_value_, data, length_);
+}
+
+void Value::set_vector_binary(const char *data, int length)
+{
+  reset();
+
+  attr_type_ = AttrType::VECTORS;
+
+  if (data == nullptr || length <= 0 || length % static_cast<int>(sizeof(float)) != 0) {
+    length_ = 0;
+    value_.pointer_value_ = nullptr;
+    own_data_ = false;
+    return;
+  }
+
+  length_ = length;
+  own_data_ = true;
+
+  value_.pointer_value_ = new char[length_];
+  memcpy(value_.pointer_value_, data, length_);
+}
+
+const float *Value::get_vector() const
+{
+  if (attr_type_ != AttrType::VECTORS || value_.pointer_value_ == nullptr) {
+    return nullptr;
+  }
+
+  return reinterpret_cast<const float *>(value_.pointer_value_);
+}
+
+int Value::get_vector_dim() const
+{
+  if (attr_type_ != AttrType::VECTORS || length_ <= 0) {
+    return 0;
+  }
+
+  return length_ / static_cast<int>(sizeof(float));
+}
+
+static void trim_string(std::string &s)
+{
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) {
+    s.erase(s.begin());
+  }
+
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) {
+    s.pop_back();
+  }
+}
+
+RC Value::set_vector_from_string(const char *str)
+{
+  if (str == nullptr) {
+    return RC::INVALID_ARGUMENT;
+  }
+
+  std::string s(str);
+  trim_string(s);
+
+  if (s.size() < 2 || s.front() != '[' || s.back() != ']') {
+    return RC::INVALID_ARGUMENT;
+  }
+
+  std::string body = s.substr(1, s.size() - 2);
+  trim_string(body);
+
+  if (body.empty()) {
+    return RC::INVALID_ARGUMENT;
+  }
+
+  std::vector<float> values;
+  size_t pos = 0;
+
+  while (pos < body.size()) {
+    size_t comma_pos = body.find(',', pos);
+    std::string token;
+
+    if (comma_pos == std::string::npos) {
+      token = body.substr(pos);
+      pos = body.size();
+    } else {
+      token = body.substr(pos, comma_pos - pos);
+      pos = comma_pos + 1;
+    }
+
+    trim_string(token);
+
+    if (token.empty()) {
+      return RC::INVALID_ARGUMENT;
+    }
+
+    char *endptr = nullptr;
+    float value = std::strtof(token.c_str(), &endptr);
+
+    if (endptr == token.c_str()) {
+      return RC::INVALID_ARGUMENT;
+    }
+
+    while (*endptr != '\0') {
+      if (!std::isspace(static_cast<unsigned char>(*endptr))) {
+        return RC::INVALID_ARGUMENT;
+      }
+      endptr++;
+    }
+
+    values.push_back(value);
+  }
+
+  if (values.empty()) {
+    return RC::INVALID_ARGUMENT;
+  }
+
+  set_vector(values.data(), static_cast<int>(values.size()));
+  return RC::SUCCESS;
 }

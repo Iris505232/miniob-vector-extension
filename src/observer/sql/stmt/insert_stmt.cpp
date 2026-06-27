@@ -38,16 +38,61 @@ RC InsertStmt::create(Db *db, const InsertSqlNode &inserts, Stmt *&stmt)
   }
 
   // check the fields number
-  const Value     *values     = inserts.values.data();
-  const int        value_num  = static_cast<int>(inserts.values.size());
-  const TableMeta &table_meta = table->table_meta();
-  const int        field_num  = table_meta.field_num() - table_meta.sys_field_num();
-  if (field_num != value_num) {
-    LOG_WARN("schema mismatch. value num=%d, field num in schema=%d", value_num, field_num);
-    return RC::SCHEMA_FIELD_MISSING;
+  // check the fields number
+const Value     *values     = inserts.values.data();
+const int        value_num  = static_cast<int>(inserts.values.size());
+const TableMeta &table_meta = table->table_meta();
+const int        field_num  = table_meta.field_num() - table_meta.sys_field_num();
+
+if (field_num != value_num) {
+  LOG_WARN(
+      "schema mismatch. value num=%d, field num=%d",
+      value_num,
+      field_num);
+  return RC::SCHEMA_FIELD_MISSING;
+}
+
+// 用户字段位于系统字段之后
+const int user_field_begin = table_meta.sys_field_num();
+
+for (int i = 0; i < value_num; i++) {
+  const FieldMeta *field = table_meta.field(user_field_begin + i);
+  const Value     &value = values[i];
+
+  if (field == nullptr) {
+    LOG_WARN("failed to find field meta. index=%d", i);
+    return RC::INTERNAL;
   }
+
+  if (field->type() == AttrType::VECTORS) {
+    // VECTOR 字段只能插入 VECTOR 值
+    if (value.attr_type() != AttrType::VECTORS) {
+      LOG_WARN(
+          "VECTOR field requires VECTOR value. field=%s, value_type=%s",
+          field->name(),
+          attr_type_to_string(value.attr_type()));
+      return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+    }
+
+    // 空向量和维度不一致均不允许写入
+    if (value.length() <= 0 || value.length() != field->len()) {
+      LOG_WARN(
+          "VECTOR dimension mismatch. field=%s, expected_bytes=%d, actual_bytes=%d",
+          field->name(),
+          field->len(),
+          value.length());
+      return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+    }
+  } else if (value.attr_type() == AttrType::VECTORS) {
+    // VECTOR 值也不能插入普通字段
+    LOG_WARN(
+        "cannot insert VECTOR into non-VECTOR field. field=%s",
+        field->name());
+    return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+  }
+}
 
   // everything alright
   stmt = new InsertStmt(table, values, value_num);
   return RC::SUCCESS;
-}
+  }

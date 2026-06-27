@@ -14,6 +14,10 @@ See the Mulan PSL v2 for more details. */
 
 #pragma once
 
+#include <vector>
+#include <string>
+#include <cctype>
+#include <cstdlib>
 #include "common/lang/string.h"
 #include "common/lang/memory.h"
 #include "common/type/attr_type.h"
@@ -119,6 +123,12 @@ public:
   void set_string(const char *s, int len = 0);
   void set_empty_string(int len);
   void set_string_from_other(const Value &other);
+
+  void set_vector(const float *data, int dim);
+  void set_vector_binary(const char *data, int length);
+  RC set_vector_from_string(const char *str);
+  const float *get_vector() const;
+  int get_vector_dim() const;
 
 private:
   AttrType attr_type_ = AttrType::UNDEFINED;

@@ -16,6 +16,7 @@ See the Mulan PSL v2 for more details. */
 
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <cstdio> 
 
 #include "common/lang/string.h"
 #include "common/log/log.h"
@@ -27,6 +28,7 @@ See the Mulan PSL v2 for more details. */
 #include "storage/trx/trx.h"
 #include "storage/clog/disk_log_handler.h"
 #include "storage/clog/integrated_log_replayer.h"
+#include "storage/db/db.h"
 
 using namespace common;
 
@@ -173,6 +175,32 @@ RC Db::create_table(const char *table_name, span<const AttrInfoSqlNode> attribut
 
   opened_tables_[table_name] = table;
   LOG_INFO("Create table success. table name=%s, table_id:%d", table_name, table_id);
+  return RC::SUCCESS;
+}
+
+RC Db::drop_table(const char *table_name)
+{
+//检查表是否存在
+  Table *table = find_table(table_name);
+  if (table == nullptr)
+  {
+    return RC::SCHEMA_TABLE_NOT_EXIST;
+  }
+//文件物理路径
+  std::string data_full_path = path_ + "/" + table_name + ".data";
+  std::string table_full_path = path_ + "/" + table_name + ".table";
+
+  // 3. 释放内存并关闭文件 (非常关键！)
+  // 必须先 delete table。Table 的析构函数会关闭文件句柄。
+  // 如果文件还被程序占用，std::remove 在某些环境下会删除失败。
+  opened_tables_.erase(table_name);
+  delete table;
+
+  // 4. 执行物理删除
+  // 我们不再调用 table->drop()，直接在这里删
+  std::remove(data_full_path.c_str());
+  std::remove(table_full_path.c_str());
+
   return RC::SUCCESS;
 }
 

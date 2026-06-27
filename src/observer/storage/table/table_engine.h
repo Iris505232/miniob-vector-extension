@@ -47,12 +47,14 @@ public:
   virtual RC get_record(const RID &rid, Record &record)                                           = 0;
 
   virtual RC     create_index(Trx *trx, const FieldMeta *field_meta, const char *index_name) = 0;
+  virtual RC     create_vector_index(Trx *trx, const FieldMeta *field_meta, const char *index_name, const char *index_type, const char *distance_type, int lists, int probes){ return RC::UNSUPPORTED;}
   virtual RC     get_record_scanner(RecordScanner *&scanner, Trx *trx, ReadWriteMode mode)   = 0;
   virtual RC     get_chunk_scanner(ChunkFileScanner &scanner, Trx *trx, ReadWriteMode mode)  = 0;
   virtual RC     visit_record(const RID &rid, function<bool(Record &)> visitor)              = 0;
   virtual RC     sync()                                                                      = 0;
   virtual Index *find_index(const char *index_name) const                                    = 0;
   virtual Index *find_index_by_field(const char *field_name) const                           = 0;
+  virtual Index *find_vector_index_by_field(const char *field_name) const{ return nullptr; }
   virtual RC     open()                                                                      = 0;
   // TODO: remove this function
   virtual RC init() = 0;

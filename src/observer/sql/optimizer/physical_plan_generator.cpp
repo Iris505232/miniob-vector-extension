@@ -43,8 +43,48 @@ See the Mulan PSL v2 for more details. */
 #include "sql/operator/scalar_group_by_physical_operator.h"
 #include "sql/operator/table_scan_vec_physical_operator.h"
 #include "sql/optimizer/physical_plan_generator.h"
+#include "sql/operator/sort_logical_operator.h"
+#include "sql/operator/sort_physical_operator.h"
+#include "sql/operator/limit_logical_operator.h"
+#include "sql/operator/limit_physical_operator.h"
+#include "sql/operator/vector_index_scan_physical_operator.h"
+#include "storage/index/ivfflat_index.h"
+
+#include <algorithm>
+#include <cctype>
 
 using namespace std;
+static string normalize_vector_distance(
+    string distance)
+{
+  transform(
+      distance.begin(),
+      distance.end(),
+      distance.begin(),
+      [](unsigned char ch) {
+        return static_cast<char>(
+            std::tolower(ch));
+      });
+
+  if (distance == "l2" ||
+      distance == "euclidean" ||
+      distance == "euclidean_distance" ||
+      distance == "l2_distance") {
+    return "l2_distance";
+  }
+
+  if (distance == "cosine" ||
+      distance == "cosine_distance") {
+    return "cosine_distance";
+  }
+
+  if (distance == "dot" ||
+      distance == "inner_product") {
+    return "inner_product";
+  }
+
+  return distance;
+}
 
 RC PhysicalPlanGenerator::create(LogicalOperator &logical_operator, unique_ptr<PhysicalOperator> &oper, Session* session)
 {
@@ -66,7 +106,12 @@ RC PhysicalPlanGenerator::create(LogicalOperator &logical_operator, unique_ptr<P
     case LogicalOperatorType::PROJECTION: {
       return create_plan(static_cast<ProjectLogicalOperator &>(logical_operator), oper, session);
     } break;
-
+    case LogicalOperatorType::SORT: {
+      return create_plan(static_cast<SortLogicalOperator &>(logical_operator), oper, session);
+    } break;
+    case LogicalOperatorType::LIMIT: {
+      return create_plan(static_cast<LimitLogicalOperator &>(logical_operator), oper, session);
+    } break;
     case LogicalOperatorType::INSERT: {
       return create_plan(static_cast<InsertLogicalOperator &>(logical_operator), oper, session);
     } break;
@@ -240,6 +285,233 @@ RC PhysicalPlanGenerator::create_plan(ProjectLogicalOperator &project_oper, uniq
 
   LOG_TRACE("create a project physical operator");
   return rc;
+}
+
+RC PhysicalPlanGenerator::create_plan(
+    SortLogicalOperator &sort_oper,
+    unique_ptr<PhysicalOperator> &oper,
+    Session *session)
+{
+  vector<unique_ptr<LogicalOperator>> &children =
+      sort_oper.children();
+
+  if (children.size() != 1) {
+    LOG_WARN(
+        "sort logical operator expects one child, actual=%d",
+        static_cast<int>(children.size()));
+
+    return RC::INTERNAL;
+  }
+
+  unique_ptr<PhysicalOperator>
+      child_physical_oper;
+
+  bool use_vector_index = false;
+
+  vector<unique_ptr<Expression>>
+      &order_expressions =
+          sort_oper.order_expressions();
+
+  vector<bool> &ascending =
+      sort_oper.ascending();
+
+  if (active_limit_ > 0 &&
+      order_expressions.size() == 1 &&
+      ascending.size() == 1 &&
+      children.front()->type() ==
+          LogicalOperatorType::TABLE_GET) {
+    Expression *order_expression =
+        order_expressions[0].get();
+
+    if (order_expression != nullptr &&
+        order_expression->type() ==
+            ExprType::FUNCTION) {
+      auto *function_expression =
+          static_cast<FunctionExpr *>(
+              order_expression);
+
+      if (function_expression->function_type() ==
+          FunctionExpr::Type::DISTANCE) {
+        vector<unique_ptr<Expression>>
+            &arguments =
+                function_expression->arguments();
+
+        if (arguments.size() == 3 &&
+            arguments[0]->type() ==
+                ExprType::FIELD &&
+            arguments[1]->type() ==
+                ExprType::VALUE &&
+            arguments[2]->type() ==
+                ExprType::VALUE) {
+          auto *field_expression =
+              static_cast<FieldExpr *>(
+                  arguments[0].get());
+
+          auto *query_expression =
+              static_cast<ValueExpr *>(
+                  arguments[1].get());
+
+          auto *method_expression =
+              static_cast<ValueExpr *>(
+                  arguments[2].get());
+
+          const Value &query_value =
+              query_expression->get_value();
+
+          const Value &method_value =
+              method_expression->get_value();
+
+          if (query_value.attr_type() ==
+                  AttrType::VECTORS &&
+              method_value.attr_type() ==
+                  AttrType::CHARS) {
+            const string distance_type =
+                normalize_vector_distance(
+                    method_value.get_string());
+
+
+            const bool direction_matches =
+                distance_type ==
+                        "inner_product"
+                    ? !ascending[0]
+                    : ascending[0];
+
+            auto &table_get_oper =
+                static_cast<
+                    TableGetLogicalOperator &>(
+                    *children.front());
+
+            Table *table =
+                table_get_oper.table();
+
+            Index *raw_index =
+                table->find_vector_index_by_field(
+                    field_expression->field()
+                        .field_name());
+
+            auto *ivf_index =
+                dynamic_cast<IvfflatIndex *>(
+                    raw_index);
+
+            if (ivf_index != nullptr &&
+                direction_matches &&
+                distance_type ==
+                    ivf_index->distance_type() &&
+                query_value.length() %
+                        static_cast<int>(
+                            sizeof(float)) ==
+                    0 &&
+                query_value.length() /
+                        static_cast<int>(
+                            sizeof(float)) ==
+                    ivf_index->dimension()) {
+              child_physical_oper =
+                  make_unique<
+                      VectorIndexScanPhysicalOperator>(
+                      table,
+                      ivf_index,
+                      query_value,
+                      active_limit_);
+
+              use_vector_index = true;
+
+              LOG_INFO(
+                  "use IVF_Flat vector index scan. "
+                  "table=%s, index=%s, top_k=%d, "
+                  "distance=%s",
+                  table->name(),
+                  ivf_index->index_meta().name(),
+                  active_limit_,
+                  distance_type.c_str());
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (!use_vector_index) {
+    RC rc = create(
+        *children.front(),
+        child_physical_oper,
+        session);
+
+    if (OB_FAIL(rc)) {
+      LOG_WARN(
+          "failed to create sort child physical operator. rc=%s",
+          strrc(rc));
+
+      return rc;
+    }
+  }
+
+  auto sort_physical_oper =
+      make_unique<SortPhysicalOperator>(
+          std::move(
+              sort_oper.order_expressions()),
+          std::move(
+              sort_oper.ascending()));
+
+  sort_physical_oper->add_child(
+      std::move(child_physical_oper));
+
+  oper = std::move(sort_physical_oper);
+
+  return RC::SUCCESS;
+}
+
+RC PhysicalPlanGenerator::create_plan(
+    LimitLogicalOperator &limit_oper,
+    unique_ptr<PhysicalOperator> &oper,
+    Session *session)
+{
+  vector<unique_ptr<LogicalOperator>> &children =
+      limit_oper.children();
+
+  if (children.size() != 1) {
+    LOG_WARN(
+        "limit logical operator expects one child, actual=%d",
+        static_cast<int>(children.size()));
+
+    return RC::INTERNAL;
+  }
+
+  /*
+   * 保存外层 LIMIT，向 Project、Sort 子树传递。
+   */
+  const int saved_limit = active_limit_;
+
+  active_limit_ =
+      limit_oper.limit();
+
+  unique_ptr<PhysicalOperator>
+      child_physical_oper;
+
+  RC rc = create(
+      *children.front(),
+      child_physical_oper,
+      session);
+
+  active_limit_ = saved_limit;
+
+  if (OB_FAIL(rc)) {
+    LOG_WARN(
+        "failed to create limit child physical operator. rc=%s",
+        strrc(rc));
+
+    return rc;
+  }
+
+  auto limit_physical_oper =
+      make_unique<LimitPhysicalOperator>(
+          limit_oper.limit());
+
+  limit_physical_oper->add_child(
+      std::move(child_physical_oper));
+
+  oper = std::move(limit_physical_oper);
+
+  return RC::SUCCESS;
 }
 
 RC PhysicalPlanGenerator::create_plan(InsertLogicalOperator &insert_oper, unique_ptr<PhysicalOperator> &oper, Session* session)

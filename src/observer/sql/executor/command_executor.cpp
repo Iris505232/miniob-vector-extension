@@ -26,6 +26,9 @@ See the Mulan PSL v2 for more details. */
 #include "sql/executor/trx_begin_executor.h"
 #include "sql/executor/trx_end_executor.h"
 #include "sql/stmt/stmt.h"
+#include "sql/stmt/drop_table_stmt.h"  
+#include "sql/stmt/alter_table_stmt.h"
+#include "storage/db/db.h"     
 
 RC CommandExecutor::execute(SQLStageEvent *sql_event)
 {
@@ -42,6 +45,10 @@ RC CommandExecutor::execute(SQLStageEvent *sql_event)
       CreateTableExecutor executor;
       rc = executor.execute(sql_event);
     } break;
+    
+    case StmtType::DROP_TABLE: {
+      return drop_table(sql_event);
+    }
 
     case StmtType::DESC_TABLE: {
       DescTableExecutor executor;
@@ -88,6 +95,11 @@ RC CommandExecutor::execute(SQLStageEvent *sql_event)
       rc = RC::SUCCESS;
     } break;
 
+    case StmtType::ALTER_TABLE: {
+      printf("DEBUG: Entered CommandExecutor::alter_table\n");
+      return alter_table(sql_event);
+    }
+
     default: {
       LOG_ERROR("unknown command: %d", static_cast<int>(stmt->type()));
       rc = RC::UNIMPLEMENTED;
@@ -101,4 +113,45 @@ RC CommandExecutor::execute(SQLStageEvent *sql_event)
   }
 
   return rc;
+}
+
+RC CommandExecutor::drop_table(SQLStageEvent *sql_event)
+{
+  // 1. 获取 SQL 解析后的语句对象
+  DropTableStmt *stmt = (DropTableStmt *)sql_event->stmt();
+  const char *table_name = stmt->table_name();
+
+  // 2. 获取当前数据库句柄
+  Db *db = sql_event->session_event()->session()->get_current_db();
+  if (db == nullptr) {
+    return RC::SCHEMA_DB_NOT_OPENED;
+  }
+
+  // 3. 调用你在 Db 类里写好的那个 drop_table 函数（就是你刚才写了 find_table 的那个类）
+  RC rc = db->drop_table(table_name);
+  return rc;
+}
+
+RC CommandExecutor::alter_table(SQLStageEvent *sql_event)
+{
+  AlterTableStmt *stmt = (AlterTableStmt *)sql_event->stmt();
+  Db *db = sql_event->session_event()->session()->get_current_db();
+  if (db == nullptr) return RC::SCHEMA_DB_NOT_OPENED;
+
+  Table *table = db->find_table(stmt->table_name());
+  if (table == nullptr) return RC::SCHEMA_TABLE_NOT_EXIST;
+
+  if (stmt->alter_type() == AlterType::ADD_COLUMN) {
+    return table->add_column(stmt->col_name(), stmt->attr_type(), stmt->len());
+  } 
+  else if (stmt->alter_type() == AlterType::DROP_COLUMN){
+    return table->drop_column(stmt->col_name());
+  }
+  else if (stmt->alter_type() == AlterType::RENAME_COLUMN){
+    return table->rename_column(stmt->col_name(), stmt->new_col_name());
+  }
+  else if (stmt->alter_type() == AlterType::MODIFY_COLUMN) {
+  return table->modify_column(stmt->col_name(), stmt->attr_type(), stmt->len());
+}
+return RC::UNIMPLEMENTED; // 增加默认返回，防止编译器报错
 }

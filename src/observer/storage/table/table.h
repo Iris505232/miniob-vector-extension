@@ -61,7 +61,17 @@ public:
   RC create(Db *db, int32_t table_id, const char *path, const char *name, const char *base_dir,
       span<const AttrInfoSqlNode> attributes, const vector<string> &primary_keys, StorageFormat storage_format,
       StorageEngine storage_engine);
-
+  /*
+  *增加或删除一列,修改列名或列类型
+  */
+  RC add_column(const char *name, AttrType type, int len);
+  RC drop_column(const char *name);
+  RC rename_column(const char *old_name, const char *new_name);
+  RC modify_column(const char *name, AttrType type, int len);
+  /**
+  * 删除一个表
+  */
+  RC drop();    
   /**
    * 打开一个表
    * @param meta_file 保存表元数据的文件完整路径
@@ -95,6 +105,7 @@ public:
 
   // TODO refactor
   RC create_index(Trx *trx, const FieldMeta *field_meta, const char *index_name);
+  RC create_vector_index(Trx *trx, const FieldMeta *field_meta, const char *index_name, const char *index_type, const char *distance_type, int lists, int probes);
 
   RC get_record_scanner(RecordScanner *&scanner, Trx *trx, ReadWriteMode mode);
 
@@ -130,6 +141,7 @@ private:
 public:
   Index *find_index(const char *index_name) const;
   Index *find_index_by_field(const char *field_name) const;
+  Index *find_vector_index_by_field(const char *field_name) const;
 
 private:
   Db       *db_ = nullptr;

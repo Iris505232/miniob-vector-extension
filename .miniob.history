@@ -1,0 +1,120 @@
+### 2026-06-26 07:22:50.563
+INSERT INTO a4_vec VALUES (1, STRING_TO_VECTOR('[0,0,0]'));
+### 2026-06-26 07:23:01.952
+INSERT INTO a4 VALUES (1, STRING_TO_VECTOR('[0,0,0]'));
+### 2026-06-26 07:23:08.448
+INSERT INTO a4 VALUES
+### 2026-06-26 07:23:15.564
+INSERT INTO a4 VALUES (2, STRING_TO_VECTOR('[0.1,0,0]'));
+### 2026-06-26 07:23:21.335
+INSERT INTO a4 VALUES (3, STRING_TO_VECTOR('[0,0.1,0]'));
+### 2026-06-26 07:23:30.144
+INSERT INTO a4 VALUES (4, STRING_TO_VECTOR('[0,0,0.1]'));
+### 2026-06-26 07:23:38.672
+INSERT INTO a4 VALUES (5, STRING_TO_VECTOR('[10,10,10]'));
+### 2026-06-26 07:23:55.098
+INSERT INTO a4 VALUES (6, STRING_TO_VECTOR('[10.1,10,10]'));
+### 2026-06-26 07:24:05.474
+INSERT INTO a4 VALUES (7, STRING_TO_VECTOR('[10,10.1,10]'));
+### 2026-06-26 07:24:14.271
+INSERT INTO a4 VALUES (8, STRING_TO_VECTOR('[10,10,10.1]'));
+### 2026-06-26 07:24:56.706
+CREATE VECTOR INDEX idx_a4_vec ON a4(embedding) WITH (distance=l2_distance, type=ivfflat,lists=2, probes=1);
+### 2026-06-26 07:25:23.504
+INSERT INTO a4 VALUES(9, STRING_TO_VECTOR('[0.05,0.05,0]'));
+### 2026-06-26 07:33:29.032
+EXPLAIN SELECT id, DISTANCE, embedding, STRING_TO_VECTOR('[0,0,0]'),'L2_DISTANCE') AS dis from a4 order by dis asc limit 3;
+### 2026-06-26 07:34:00.345
+EXPLAIN SELECT id, DISTANCE, embedding, STRING_TO_VECTOR('[0,0,0]'),'L2_DISTANCE') AS dis FROM a4 ORDER BY dis ASC LIMIT 3;
+### 2026-06-26 07:53:01.183
+EXPLAIN SELECT id, DISTANCE(embedding, STRING_TO_VECTOR('[0,0,0]'),'L2_DISTANCE') AS dis FROM a4 ORDER BY dis ASC LIMIT 3;
+### 2026-06-26 07:53:39.088
+SELECT id, DISTANCE, embedding, STRING_TO_VECTOR('[0,0,0]'),'L2_DISTANCE') AS dis from a4 order by dis asc limit 3;
+### 2026-06-26 07:54:00.886
+SELECT id, DISTANCE( embedding, STRING_TO_VECTOR('[0,0,0]'),'L2_DISTANCE') AS dis from a4 order by dis ASC limit 3;
+### 2026-06-26 07:54:47.339
+SELECT id,  DISTANCE(embedding, STRING_TO_VECTOR('[0,0,0]'),'L2_DISTANCE' ) AS dis FROM a4 ORDER BY dis ASC LIMIT 3;
+### 2026-06-26 07:55:41.088
+explain select id from a4 order by id limit 3;
+### 2026-06-26 07:56:47.983
+EXPLAIN SELECT id FROM a4 ORDER BY DISTANCE(embedding, STRING_TO_VECTOR('[0,0,0]'),'COSINE') limit 3;
+### 2026-06-26 08:04:32.338
+INSERT INTO a4 VALUES(9,STRING_TO_VECTOR('[0.05,0.05,0]'));
+### 2026-06-26 08:04:37.015
+select * from a4;
+### 2026-06-26 08:04:41.996
+SELECT id,  DISTANCE(embedding, STRING_TO_VECTOR('[0,0,0]'),'L2_DISTANCE' ) AS dis FROM a4 ORDER BY dis ASC;
+### 2026-06-26 08:05:48.949
+EXPLAIN SELECT id,  DISTANCE(embedding, STRING_TO_VECTOR('[0,0,0]'),'L2_DISTANCE' ) AS dis FROM a4 ORDER BY dis ASC limit 3;
+### 2026-06-26 08:05:58.089
+EXPLAIN SELECT id,  DISTANCE(embedding, STRING_TO_VECTOR('[0,0,0]'),'L2_DISTANCE' ) AS dis FROM a4 ORDER BY dis ASC;
+### 2026-06-26 08:06:10.723
+EXIT
+### 2026-06-26 08:06:33.103
+SELECT id,  DISTANCE(embedding, STRING_TO_VECTOR('[0,0,0]'),'L2_DISTANCE' ) AS dis FROM a4 ORDER BY dis ASC limit 3;
+### 2026-06-26 13:14:15.690
+show tables;
+### 2026-06-26 13:14:48.097
+create table test(id int, embedding vector(3));
+### 2026-06-26 13:15:18.216
+insert into test values (1, STRING_TO_VECTOR('[0,0,0]'));
+### 2026-06-26 13:15:37.991
+insert into test values (2, STRING_TO_VECTOR('[0.1,0,0]'));
+### 2026-06-26 13:16:03.611
+insert into test values (3, STRING_TO_VECTOR('[0,0.1,0]'));
+### 2026-06-26 13:16:20.212
+insert into test values (4, STRING_TO_VECTOR('[0,0,0.1]'));
+### 2026-06-26 13:16:36.901
+insert into test values (5, STRING_TO_VECTOR('[10,10,10]'));
+### 2026-06-26 13:16:51.627
+insert into test values (6, STRING_TO_VECTOR('[10.1,10,10]'));
+### 2026-06-26 13:17:05.289
+insert into test values (7, STRING_TO_VECTOR('[10,10.1,10]'));
+### 2026-06-26 13:17:19.252
+insert into test values (8, STRING_TO_VECTOR('[10,10,10.1]'));
+### 2026-06-26 13:17:34.574
+select * from test;
+### 2026-06-26 13:38:52.225
+create table a(dis vector(3));
+### 2026-06-26 13:38:59.256
+create table a(dis vector);
+### 2026-06-26 13:39:05.302
+create table a(dis vector());
+### 2026-06-26 13:40:46.195
+create table t1(id int, embedding vector(3));
+### 2026-06-26 13:40:57.976
+create table t2(id int, embedding vector);
+### 2026-06-26 13:41:08.767
+create table t3(id int, embedding vector());
+### 2026-06-26 13:41:23.037
+create table t4(id int, embedding vector(20000));
+### 2026-06-26 13:44:04.148
+insert into t1 values(1, '[1,2,3]');
+### 2026-06-26 13:44:22.148
+insert into t1 values(1,STRING_TO_VECTOR( '[1,2,3]'));
+### 2026-06-26 13:44:40.719
+insert into t1 values(2,STRING_TO_VECTOR( '[1,2]'));
+### 2026-06-26 13:47:15.594
+SELECT VECTOR_TO_STRING(embedding) from test where id = 1;
+### 2026-06-26 13:52:04.121
+SELECT id, DISTANCE(embedding, STRING_TO_VECTOR('[0,0,0]'),'L2_DISTANCE') AS dis from test ORDER BY dis ASC;
+### 2026-06-26 13:52:47.979
+SELECT id, DISTANCE(embedding, STRING_TO_VECTOR('[0,0,0]'),'cosine') AS dis from test ORDER BY dis DESC;
+### 2026-06-26 13:53:25.763
+SELECT id, DISTANCE(embedding, STRING_TO_VECTOR('[0,0,0]'),'DOT') AS dis from test ORDER BY dis DESC;
+### 2026-06-26 13:53:51.093
+SELECT id, DISTANCE(embedding, STRING_TO_VECTOR('[1,1,1]'),'DOT') AS dis from test ORDER BY dis DESC;
+### 2026-06-26 13:56:16.239
+CREATE VECTOR INDEX idx on test(embedding) WITH(distance=l2_distance,type=ivfflat,lists=2,probes=1);
+### 2026-06-26 13:56:46.874
+insert into test values (9, STRING_TO_VECTOR('[10.5,10.5,10.1]'));
+### 2026-06-26 13:58:43.099
+SELECT id, DISTANCE(embedding, STRING_TO_VECTOR('[1,1,1]'),'DOT') AS dis from test ORDER BY dis DESC LIMIT 3;
+### 2026-06-26 13:59:47.538
+EXPLAIN SELECT id, DISTANCE(embedding, STRING_TO_VECTOR('[1,1,1]'),'DOT') AS dis from test ORDER BY dis DESC LIMIT 3;
+### 2026-06-26 14:00:35.366
+EXPLAIN SELECT id, DISTANCE(embedding, STRING_TO_VECTOR('[1,1,1]'),'DOT') AS dis from test ORDER BY dis DESC;
+### 2026-06-26 14:00:45.495
+EXPLAIN SELECT id, DISTANCE(embedding, STRING_TO_VECTOR('[1,1,1]'),'DOT') AS dis from test ORDER BY dis DESC limit 3;
+### 2026-06-26 14:01:37.638
+EXPLAIN SELECT id, DISTANCE(embedding, STRING_TO_VECTOR('[1,1,1]'),'L2_DISTANCE') AS dis from test ORDER BY dis DESC limit 3;

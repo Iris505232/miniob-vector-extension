@@ -128,5 +128,64 @@ RC FilterStmt::create_filter_unit(Db *db, Table *default_table, unordered_map<st
   filter_unit->set_comp(comp);
 
   // 检查两个类型是否能够比较
-  return rc;
+  filter_unit->set_comp(comp);
+
+  // 在语义分析阶段检查 VECTOR 比较规则
+  const FilterObj &left_obj  = filter_unit->left();
+  const FilterObj &right_obj = filter_unit->right();
+
+  const AttrType left_type =
+      left_obj.is_attr ? left_obj.field.attr_type() : left_obj.value.attr_type();
+
+  const AttrType right_type =
+      right_obj.is_attr ? right_obj.field.attr_type() : right_obj.value.attr_type();
+
+  const bool left_is_vector  = left_type == AttrType::VECTORS;
+  const bool right_is_vector = right_type == AttrType::VECTORS;
+
+  if (left_is_vector || right_is_vector) {
+    if (!(left_is_vector && right_is_vector)) {
+      LOG_WARN(
+          "VECTOR can only be compared with VECTOR. left=%s, right=%s",
+          attr_type_to_string(left_type),
+          attr_type_to_string(right_type));
+
+      delete filter_unit;
+      filter_unit = nullptr;
+      return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+    }
+
+    if (comp != EQUAL_TO) {
+      LOG_WARN("VECTOR only supports equality comparison. comp=%d", comp);
+
+      delete filter_unit;
+      filter_unit = nullptr;
+      return RC::INVALID_ARGUMENT;
+    }
+
+    const int left_len =
+        left_obj.is_attr ? left_obj.field.meta()->len() : left_obj.value.length();
+
+    const int right_len =
+        right_obj.is_attr ? right_obj.field.meta()->len() : right_obj.value.length();
+
+    const int element_size = static_cast<int>(sizeof(float));
+
+    if (left_len <= 0 ||
+        right_len <= 0 ||
+        left_len % element_size != 0 ||
+        right_len % element_size != 0 ||
+        left_len != right_len) {
+      LOG_WARN(
+          "VECTOR dimension mismatch. left_len=%d, right_len=%d",
+          left_len,
+          right_len);
+
+      delete filter_unit;
+      filter_unit = nullptr;
+      return RC::INVALID_ARGUMENT;
+    }
+  }
+
+  return RC::SUCCESS;
 }

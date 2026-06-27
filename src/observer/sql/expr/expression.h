@@ -46,6 +46,7 @@ enum class ExprType
   COMPARISON,   ///< 需要做比较的表达式
   CONJUNCTION,  ///< 多个表达式使用同一种关系(AND或OR)来联结
   ARITHMETIC,   ///< 算术运算
+  FUNCTION,     ///< 普通标量运算
   AGGREGATION,  ///< 聚合运算
 };
 
@@ -256,6 +257,103 @@ private:
   Value value_;
 };
 
+/**
+ * @brief 普通标量函数表达式
+ */
+class FunctionExpr : public Expression
+{
+public:
+  enum class Type
+  {
+    VECTOR_TO_STRING,
+    DISTANCE,
+  };
+
+public:
+  FunctionExpr(Type type, vector<unique_ptr<Expression>> arguments)
+      : function_type_(type), arguments_(std::move(arguments))
+  {}
+
+  virtual ~FunctionExpr() = default;
+
+  unique_ptr<Expression> copy() const override
+  {
+    vector<unique_ptr<Expression>> copied_arguments;
+    copied_arguments.reserve(arguments_.size());
+
+    for (const unique_ptr<Expression> &argument : arguments_) {
+      copied_arguments.emplace_back(argument->copy());
+    }
+
+    auto copied =
+        make_unique<FunctionExpr>(function_type_, std::move(copied_arguments));
+
+    copied->set_name(name());
+    return copied;
+  }
+
+  bool equal(const Expression &other) const override;
+
+  ExprType type() const override
+  {
+    return ExprType::FUNCTION;
+  }
+
+  AttrType value_type() const override
+  {
+    switch (function_type_) {
+      case Type::VECTOR_TO_STRING:
+        return AttrType::CHARS;
+
+      case Type::DISTANCE:
+        return AttrType::FLOATS;
+    }
+
+    return AttrType::UNDEFINED;
+  }
+
+  int value_length() const override
+  {
+    switch (function_type_) {
+      case Type::VECTOR_TO_STRING:
+        // 字符串长度由实际向量内容决定
+        return -1;
+
+      case Type::DISTANCE:
+        return static_cast<int>(sizeof(float));
+    }
+
+    return -1;
+  }
+
+  RC get_value(const Tuple &tuple, Value &value) const override;
+
+  RC try_get_value(Value &value) const override;
+
+  Type function_type() const
+  {
+    return function_type_;
+  }
+
+  vector<unique_ptr<Expression>> &arguments()
+  {
+    return arguments_;
+  }
+
+  const vector<unique_ptr<Expression>> &arguments() const
+  {
+    return arguments_;
+  }
+
+private:
+  RC calc_function(
+      const vector<Value> &argument_values,
+      Value &result) const;
+
+private:
+  Type                           function_type_;
+  vector<unique_ptr<Expression>> arguments_;
+};
 /**
  * @brief 类型转换表达式
  * @ingroup Expression

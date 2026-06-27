@@ -14,8 +14,88 @@ See the Mulan PSL v2 for more details. */
 #include "storage/index/bplus_tree_index.h"
 #include "storage/common/meta_util.h"
 #include "storage/db/db.h"
+#include "storage/index/ivfflat_index.h"
 
+static RC persist_new_index_meta(
+    Db *db,
+    TableMeta *table_meta,
+    const IndexMeta &new_index_meta)
+{
+  if (db == nullptr ||
+      table_meta == nullptr) {
+    return RC::INVALID_ARGUMENT;
+  }
 
+  TableMeta new_table_meta(*table_meta);
+
+  RC rc =
+      new_table_meta.add_index(
+          new_index_meta);
+
+  if (OB_FAIL(rc)) {
+    LOG_ERROR(
+        "failed to add index meta. table=%s, index=%s, rc=%s",
+        table_meta->name(),
+        new_index_meta.name(),
+        strrc(rc));
+
+    return rc;
+  }
+
+  const string tmp_file =
+      table_meta_file(
+          db->path().c_str(),
+          table_meta->name()) +
+      ".tmp";
+
+  fstream fs;
+
+  fs.open(
+      tmp_file,
+      ios_base::out |
+          ios_base::binary |
+          ios_base::trunc);
+
+  if (!fs.is_open()) {
+    LOG_ERROR(
+        "failed to open temporary table meta file: %s",
+        tmp_file.c_str());
+
+    return RC::IOERR_OPEN;
+  }
+
+  if (new_table_meta.serialize(fs) < 0) {
+    fs.close();
+
+    LOG_ERROR(
+        "failed to serialize table meta: %s",
+        tmp_file.c_str());
+
+    return RC::IOERR_WRITE;
+  }
+
+  fs.close();
+
+  const string meta_file =
+      table_meta_file(
+          db->path().c_str(),
+          table_meta->name());
+
+  if (rename(
+          tmp_file.c_str(),
+          meta_file.c_str()) != 0) {
+    LOG_ERROR(
+        "failed to rename table meta file. tmp=%s, target=%s",
+        tmp_file.c_str(),
+        meta_file.c_str());
+
+    return RC::IOERR_WRITE;
+  }
+
+  table_meta->swap(new_table_meta);
+
+  return RC::SUCCESS;
+}
 HeapTableEngine::~HeapTableEngine()
 {
   if (record_handler_ != nullptr) {
@@ -220,7 +300,172 @@ RC HeapTableEngine::create_index(Trx *trx, const FieldMeta *field_meta, const ch
   LOG_INFO("Successfully added a new index (%s) on the table (%s)", index_name, table_meta_->name());
   return rc;
 }
+RC HeapTableEngine::create_vector_index(
+    Trx *trx,
+    const FieldMeta *field_meta,
+    const char *index_name,
+    const char *index_type,
+    const char *distance_type,
+    int lists,
+    int probes)
+{
+  if (common::is_blank(index_name) ||
+      common::is_blank(index_type) ||
+      common::is_blank(distance_type) ||
+      field_meta == nullptr ||
+      field_meta->type() != AttrType::VECTORS ||
+      lists <= 0 ||
+      probes <= 0 ||
+      probes > lists) {
+    LOG_WARN(
+        "invalid vector index arguments. table=%s, index=%s, type=%s, "
+        "distance=%s, lists=%d, probes=%d",
+        table_meta_->name(),
+        index_name == nullptr ? "null" : index_name,
+        index_type == nullptr ? "null" : index_type,
+        distance_type == nullptr ? "null" : distance_type,
+        lists,
+        probes);
 
+    return RC::INVALID_ARGUMENT;
+  }
+
+  /*
+   * persist_new_index_meta 会执行 table_meta_->swap(new_table_meta)。
+   * swap 后，传进来的 field_meta 指针可能已经失效，因此必须提前复制
+   * 后续日志和错误处理所需的字符串，禁止在 swap 后再次解引用 field_meta。
+   */
+  const string safe_index_name(index_name);
+  const string safe_index_type(index_type);
+  const string safe_distance_type(distance_type);
+  const string safe_field_name(field_meta->name());
+
+  IndexMeta new_index_meta;
+
+  RC rc = new_index_meta.init(
+      safe_index_name.c_str(),
+      *field_meta,
+      safe_index_type.c_str(),
+      safe_distance_type.c_str(),
+      lists,
+      probes);
+
+  if (OB_FAIL(rc)) {
+    LOG_WARN(
+        "failed to initialize IVF_Flat index metadata. table=%s, index=%s, rc=%s",
+        table_meta_->name(),
+        safe_index_name.c_str(),
+        strrc(rc));
+    return rc;
+  }
+
+  auto *index = new IvfflatIndex();
+
+  rc = index->create(
+      table_,
+      "",
+      new_index_meta,
+      *field_meta);
+
+  if (OB_FAIL(rc)) {
+    LOG_WARN(
+        "failed to create IVF_Flat index object. table=%s, index=%s, rc=%s",
+        table_meta_->name(),
+        safe_index_name.c_str(),
+        strrc(rc));
+    delete index;
+    return rc;
+  }
+
+  /* 扫描创建索引前已经存在的全部记录。 */
+  RecordScanner *scanner = nullptr;
+
+  rc = get_record_scanner(
+      scanner,
+      trx,
+      ReadWriteMode::READ_ONLY);
+
+  if (OB_FAIL(rc)) {
+    LOG_WARN(
+        "failed to create scanner while building IVF_Flat index. table=%s, index=%s, rc=%s",
+        table_meta_->name(),
+        safe_index_name.c_str(),
+        strrc(rc));
+    delete index;
+    return rc;
+  }
+
+  Record record;
+
+  while (OB_SUCC(rc = scanner->next(record))) {
+    rc = index->insert_entry(
+        record.data(),
+        &record.rid());
+
+    if (OB_FAIL(rc)) {
+      break;
+    }
+  }
+
+  scanner->close_scan();
+  delete scanner;
+  scanner = nullptr;
+
+  if (rc == RC::RECORD_EOF) {
+    rc = RC::SUCCESS;
+  }
+
+  if (OB_FAIL(rc)) {
+    LOG_WARN(
+        "failed to load table records into IVF_Flat index. table=%s, index=%s, rc=%s",
+        table_meta_->name(),
+        safe_index_name.c_str(),
+        strrc(rc));
+
+    delete index;
+    return rc;
+  }
+
+  rc = index->train();
+
+  if (OB_FAIL(rc)) {
+    LOG_WARN(
+        "failed to train IVF_Flat index. table=%s, index=%s, rc=%s",
+        table_meta_->name(),
+        safe_index_name.c_str(),
+        strrc(rc));
+    delete index;
+    return rc;
+  }
+
+  /*
+   * 先持久化元数据，成功后再挂入内存索引集合。
+   * 注意：该调用之后不能再使用原 field_meta 指针。
+   */
+  rc = persist_new_index_meta(
+      db_,
+      table_meta_,
+      new_index_meta);
+
+  if (OB_FAIL(rc)) {
+    delete index;
+    return rc;
+  }
+
+  indexes_.push_back(index);
+
+  LOG_INFO(
+      "successfully created IVF_Flat index. table=%s, index=%s, "
+      "field=%s, distance=%s, lists=%d, probes=%d",
+      table_meta_->name(),
+      safe_index_name.c_str(),
+      safe_field_name.c_str(),
+      safe_distance_type.c_str(),
+      lists,
+      probes);
+
+  return RC::SUCCESS;
+}
 RC HeapTableEngine::insert_entry_of_indexes(const char *record, const RID &rid)
 {
   RC rc = RC::SUCCESS;
@@ -276,15 +521,50 @@ Index *HeapTableEngine::find_index(const char *index_name) const
   }
   return nullptr;
 }
-Index *HeapTableEngine::find_index_by_field(const char *field_name) const
+Index *HeapTableEngine::find_index_by_field(
+    const char *field_name) const
 {
-  const IndexMeta *index_meta = table_meta_->find_index_by_field(field_name);
-  if (index_meta != nullptr) {
-    return this->find_index(index_meta->name());
+  if (field_name == nullptr) {
+    return nullptr;
   }
+
+  for (Index *index : indexes_) {
+    if (index == nullptr ||
+        index->is_vector_index()) {
+      continue;
+    }
+
+    if (0 == strcmp(
+                 index->index_meta().field(),
+                 field_name)) {
+      return index;
+    }
+  }
+
   return nullptr;
 }
+Index *HeapTableEngine::find_vector_index_by_field(
+    const char *field_name) const
+{
+  if (field_name == nullptr) {
+    return nullptr;
+  }
 
+  for (Index *index : indexes_) {
+    if (index == nullptr ||
+        !index->is_vector_index()) {
+      continue;
+    }
+
+    if (0 == strcmp(
+                 index->index_meta().field(),
+                 field_name)) {
+      return index;
+    }
+  }
+
+  return nullptr;
+}
 RC HeapTableEngine::init()
 {
   string data_file = table_data_file(db_->path().c_str(), table_meta_->name());
@@ -311,33 +591,131 @@ RC HeapTableEngine::init()
 
 RC HeapTableEngine::open()
 {
-  RC rc = RC::SUCCESS;
-  init();
-  const int index_num = table_meta_->index_num();
-  for (int i = 0; i < index_num; i++) {
-    const IndexMeta *index_meta = table_meta_->index(i);
-    const FieldMeta *field_meta = table_meta_->field(index_meta->field());
-    if (field_meta == nullptr) {
-      LOG_ERROR("Found invalid index meta info which has a non-exists field. table=%s, index=%s, field=%s",
-                table_meta_->name(), index_meta->name(), index_meta->field());
-      // skip cleanup
-      //  do all cleanup action in destructive Table function
+  RC rc = init();
+
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+
+  const int index_num =
+      table_meta_->index_num();
+
+  for (int i = 0;
+       i < index_num;
+       i++) {
+    const IndexMeta *index_meta =
+        table_meta_->index(i);
+
+    if (index_meta == nullptr) {
       return RC::INTERNAL;
     }
 
-    BplusTreeIndex *index      = new BplusTreeIndex();
-    string          index_file = table_index_file(db_->path().c_str(), table_meta_->name(), index_meta->name());
+    const FieldMeta *field_meta =
+        table_meta_->field(
+            index_meta->field());
 
-    rc = index->open(table_, index_file.c_str(), *index_meta, *field_meta);
-    if (rc != RC::SUCCESS) {
-      delete index;
-      LOG_ERROR("Failed to open index. table=%s, index=%s, file=%s, rc=%s",
-                table_meta_->name(), index_meta->name(), index_file.c_str(), strrc(rc));
-      // skip cleanup
-      //  do all cleanup action in destructive Table function.
+    if (field_meta == nullptr) {
+      LOG_ERROR(
+          "invalid index metadata. table=%s, index=%s, field=%s",
+          table_meta_->name(),
+          index_meta->name(),
+          index_meta->field());
+
+      return RC::INTERNAL;
+    }
+
+    /*
+     * IVF_Flat 启动时根据表记录重新构建。
+     */
+    if (index_meta->is_vector_index()) {
+      auto *ivf_index =
+          new IvfflatIndex();
+
+      rc = ivf_index->open(
+          table_,
+          "",
+          *index_meta,
+          *field_meta);
+
+      if (OB_FAIL(rc)) {
+        delete ivf_index;
+        return rc;
+      }
+
+      RecordScanner *scanner = nullptr;
+
+      rc = get_record_scanner(
+          scanner,
+          nullptr,
+          ReadWriteMode::READ_ONLY);
+
+      if (OB_FAIL(rc)) {
+        delete ivf_index;
+        return rc;
+      }
+
+      Record record;
+
+      while (OB_SUCC(
+          rc = scanner->next(record))) {
+        rc = ivf_index->insert_entry(
+            record.data(),
+            &record.rid());
+
+        if (OB_FAIL(rc)) {
+          break;
+        }
+      }
+
+      scanner->close_scan();
+      delete scanner;
+      scanner = nullptr;
+
+      if (rc == RC::RECORD_EOF) {
+        rc = RC::SUCCESS;
+      }
+
+      if (OB_FAIL(rc)) {
+        delete ivf_index;
+        return rc;
+      }
+
+      rc = ivf_index->train();
+
+      if (OB_FAIL(rc)) {
+        delete ivf_index;
+        return rc;
+      }
+
+      indexes_.push_back(ivf_index);
+      continue;
+    }
+
+    /*
+     * 普通 B+Tree 索引。
+     */
+    auto *bplus_index =
+        new BplusTreeIndex();
+
+    const string index_file =
+        table_index_file(
+            db_->path().c_str(),
+            table_meta_->name(),
+            index_meta->name());
+
+    rc = bplus_index->open(
+        table_,
+        index_file.c_str(),
+        *index_meta,
+        *field_meta);
+
+    if (OB_FAIL(rc)) {
+      delete bplus_index;
       return rc;
     }
-    indexes_.push_back(index);
+
+    indexes_.push_back(bplus_index);
   }
-  return rc;
+
+  return RC::SUCCESS;
 }

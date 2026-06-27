@@ -16,6 +16,8 @@ See the Mulan PSL v2 for more details. */
 #include "common/types.h"
 #include "sql/stmt/create_table_stmt.h"
 #include "event/sql_debug.h"
+#include "common/type/attr_type.h"
+#include "sql/parser/parse_defs.h"
 
 RC CreateTableStmt::create(Db *db, const CreateTableSqlNode &create_table, Stmt *&stmt)
 {
@@ -23,12 +25,35 @@ RC CreateTableStmt::create(Db *db, const CreateTableSqlNode &create_table, Stmt 
   if (storage_format == StorageFormat::UNKNOWN_FORMAT) {
     return RC::INVALID_ARGUMENT;
   }
-  stmt = new CreateTableStmt(create_table.relation_name, create_table.attr_infos, create_table.primary_keys, storage_format);
+
+  for (const AttrInfoSqlNode &attr_info : create_table.attr_infos) {
+    if (attr_info.type == AttrType::VECTORS) {
+      if (attr_info.length <= 0 || attr_info.length % VECTOR_ELEMENT_SIZE != 0) {
+        LOG_WARN("invalid vector field length. field=%s, length=%d",
+                 attr_info.name.c_str(), attr_info.length);
+        return RC::INVALID_ARGUMENT;
+      }
+
+      int dim = attr_info.length / VECTOR_ELEMENT_SIZE;
+      if (dim <= 0 || dim > VECTOR_MAX_DIM) {
+        LOG_WARN("invalid vector dimension. field=%s, dim=%d",
+                 attr_info.name.c_str(), dim);
+        return RC::INVALID_ARGUMENT;
+      }
+    }
+  }
+
+  stmt = new CreateTableStmt(create_table.relation_name,
+                             create_table.attr_infos,
+                             create_table.primary_keys,
+                             storage_format);
+
   sql_debug("create table statement: table name %s", create_table.relation_name.c_str());
   return RC::SUCCESS;
 }
 
-StorageFormat CreateTableStmt::get_storage_format(const char *format_str) {
+StorageFormat CreateTableStmt::get_storage_format(const char *format_str)
+{
   StorageFormat format = StorageFormat::UNKNOWN_FORMAT;
   if (strlen(format_str) == 0) {
     format = StorageFormat::ROW_FORMAT;

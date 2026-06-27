@@ -35,6 +35,8 @@ enum class LogicalOperatorType
   TABLE_GET,   ///< 从表中获取数据
   PREDICATE,   ///< 过滤，就是谓词
   PROJECTION,  ///< 投影，就是select
+  SORT,        ///< 排序，就是order by
+  LIMIT,       ///< limit阶段
   JOIN,        ///< 连接
   INSERT,      ///< 插入
   DELETE,      ///< 删除，删除可能会有子查询

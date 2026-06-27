@@ -1,0 +1,76 @@
+### 2026-06-26 06:58:48.322
+show tablesl
+### 2026-06-26 06:58:52.691
+show tables;
+### 2026-06-26 06:59:17.763
+create table a4(id int, embedding vector(3));
+### 2026-06-26 07:00:40.560
+insert into a4 values (1, STRING_TO_VECTOR('[0,0,0]')), (2, STRING_TO_VECTOR('[0.1,0,0]')), (3, STRING_TO_VECTOR('[0,0.1,0]')), (4, STRING_TO_VECTOR('[0,0,0.1]')), (5, STRING_TO_VECTOR('[10,10,10]')), (6, STRING_TO_VECTOR('[10.1,10,10]')), (7, STRING_TO_VECTOR('[10,10.1,10]')), (8, STRING_TO_VECTOR('[10,10,10.1]'));
+### 2026-06-26 07:00:55.127
+select *from a4;
+### 2026-06-26 07:01:31.292
+insert into a4 values (2, STRING_TO_VECTOR('[0.1,0,0]'));
+### 2026-06-26 07:01:52.870
+insert into a4 values (3, STRING_TO_VECTOR('[0,0.1,0]'));
+### 2026-06-26 07:02:02.437
+insert into a4 values (4, STRING_TO_VECTOR('[0,0,0.1]'));
+### 2026-06-26 07:02:11.965
+insert into a4 values (5, STRING_TO_VECTOR('[10,10,10]'));
+### 2026-06-26 07:02:22.528
+insert into a4 values (6, STRING_TO_VECTOR('[10.1,10,10]'));
+### 2026-06-26 07:02:32.273
+insert into a4 values (7, STRING_TO_VECTOR('[10,10.1,10]'));
+### 2026-06-26 07:02:41.144
+insert into a4 values (8, STRING_TO_VECTOR('[10,10,10.1]'));
+### 2026-06-26 07:02:43.546
+select * from a4;
+### 2026-06-26 07:03:56.374
+create vector index idx4vec on a4(embedding) with (distance=l2_distance, type=ivfflat,lists=2,probes=1);
+### 2026-06-27 06:06:56.233
+INSERT INTO sx_1000 VALUES(10001, STRING_TO_VECTOR('[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]'));
+### 2026-06-27 06:10:31.405
+SELECT id, VECTOR_TO_STRING(embedding) FROM sx_1000 LIMIT 3;
+### 2026-06-27 06:18:49.039
+SELECT id, id FROM sx_1000;
+### 2026-06-27 06:19:22.242
+DROP TABLE sa_1000;
+### 2026-06-27 06:19:22.290
+DROP TABLE sx_5000;
+### 2026-06-27 06:19:22.498
+DROP TABLE sa_5000;
+### 2026-06-27 06:19:22.687
+DROP TABLE sx_10000;
+### 2026-06-27 06:19:23.520
+DROP TABLE sa_10000;
+### 2026-06-27 06:19:23.522
+DROP TABLE sx_20000;
+### 2026-06-27 06:19:23.524
+DROP TABLE sa_20000;
+### 2026-06-27 06:19:23.526
+DROP TABLE pref_10000;
+### 2026-06-27 06:19:23.543
+DROP TABLE p_l10_p5;
+### 2026-06-27 06:19:23.549
+DROP TABLE p_l20_p5;
+### 2026-06-27 06:19:23.553
+DROP TABLE p_l50_p5;
+### 2026-06-27 06:19:23.555
+DROP TABLE p_l100_p5;
+### 2026-06-27 06:19:23.562
+DROP TABLE p_l50_p1;
+### 2026-06-27 06:19:23.566
+DROP TABLE p_l50_p2;
+### 2026-06-27 06:19:23.571
+DROP TABLE p_l50_p10;
+### 2026-06-27 06:19:23.574
+DROP TABLE p_l50_p20;
+### 2026-06-27 06:19:23.577
+DROP TABLE p_l50_p50;
+### 2026-06-27 06:28:49.532
+DROP TABLE sx_1000;
+### 2026-06-27 06:28:50.219
+COMMIT;
+### 2026-06-27 06:29:01.645
+SHOW TABLES;
+### 2026-06-27 06:29:01.664
+exit;

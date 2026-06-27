@@ -26,6 +26,8 @@ See the Mulan PSL v2 for more details. */
 #include "sql/operator/project_logical_operator.h"
 #include "sql/operator/table_get_logical_operator.h"
 #include "sql/operator/group_by_logical_operator.h"
+#include "sql/operator/sort_logical_operator.h"
+#include "sql/operator/limit_logical_operator.h"
 
 #include "sql/stmt/calc_stmt.h"
 #include "sql/stmt/delete_stmt.h"
@@ -137,15 +139,57 @@ RC LogicalPlanGenerator::create_plan(SelectStmt *select_stmt, unique_ptr<Logical
 
     last_oper = &group_by_oper;
   }
+  /*
+   * ORDER BY 排序算子。
+   *
+   * 执行树：
+   * Project
+   * └── Sort
+   *     └── TableGet / Predicate / GroupBy
+   */
+  unique_ptr<LogicalOperator> sort_oper;
 
-  unique_ptr<LogicalOperator> project_oper = make_unique<ProjectLogicalOperator>(std::move(select_stmt->query_expressions()));
+  if (!select_stmt->order_by().empty()) {
+    sort_oper =
+        make_unique<SortLogicalOperator>(
+            std::move(select_stmt->order_by()),
+            std::move(
+                select_stmt->order_by_ascending()));
+
+    if (*last_oper) {
+      sort_oper->add_child(
+          std::move(*last_oper));
+    }
+
+    last_oper = &sort_oper;
+  }
+  unique_ptr<LogicalOperator> project_oper =
+    make_unique<ProjectLogicalOperator>(
+        std::move(select_stmt->query_expressions()));
+
   if (*last_oper) {
     project_oper->add_child(std::move(*last_oper));
   }
 
-  last_oper = &project_oper;
+  /*
+  *
+  * LIMIT
+  * └── PROJECT
+  *     └── SORT
+  *         └── TABLE_SCAN
+  */
+  if (select_stmt->limit() >= 0) {
+    auto limit_oper =
+        make_unique<LimitLogicalOperator>(
+            select_stmt->limit());
 
-  logical_operator = std::move(*last_oper);
+    limit_oper->add_child(std::move(project_oper));
+
+    logical_operator = std::move(limit_oper);
+  } else {
+    logical_operator = std::move(project_oper);
+  }
+
   return RC::SUCCESS;
 }
 

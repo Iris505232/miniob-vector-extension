@@ -30,6 +30,8 @@ See the Mulan PSL v2 for more details. */
 #include "sql/stmt/show_tables_stmt.h"
 #include "sql/stmt/trx_begin_stmt.h"
 #include "sql/stmt/trx_end_stmt.h"
+#include "sql/stmt/drop_table_stmt.h"
+#include "sql/stmt/alter_table_stmt.h"
 
 bool stmt_type_ddl(StmtType type)
 {
@@ -111,6 +113,57 @@ RC Stmt::create_stmt(Db *db, ParsedSqlNode &sql_node, Stmt *&stmt)
 
     case SCF_CALC: {
       return CalcStmt::create(sql_node.calc, stmt);
+    }
+    case SCF_DROP_TABLE: {
+      stmt = new DropTableStmt(sql_node.drop_table.relation_name.c_str());
+      return RC::SUCCESS;
+    }
+    case SCF_ALTER_TABLE:{
+      const auto &alter_node = sql_node.alter_table;
+      if (alter_node.alter_type == 0)
+      {
+        //ADD
+        stmt = new AlterTableStmt(
+          alter_node.relation_name.c_str(),
+          AlterType::ADD_COLUMN,
+          alter_node.attr_info.name.c_str(),
+          nullptr,
+          alter_node.attr_info.type,
+          alter_node.attr_info.length
+        );
+      }
+      else if (alter_node.alter_type == 1)
+      {
+        //DROP
+        stmt = new AlterTableStmt(
+          alter_node.relation_name.c_str(),
+          AlterType::DROP_COLUMN,
+          alter_node.column_name.c_str()
+        );
+      }
+      else if (alter_node.alter_type == 2)
+      {
+        //RENAME
+        stmt = new AlterTableStmt(
+          alter_node.relation_name.c_str(),
+          AlterType::RENAME_COLUMN,
+          alter_node.column_name.c_str(),
+          alter_node.new_column_name.c_str()
+        );
+      }
+      else
+      {
+        //MODIFY
+        stmt = new AlterTableStmt(
+          alter_node.relation_name.c_str(),
+          AlterType::MODIFY_COLUMN,
+          alter_node.attr_info.name.c_str(), //需要修改的列名
+          nullptr,
+          alter_node.attr_info.type,           // 新类型
+          alter_node.attr_info.length          // 新长度
+        );
+      }
+      return RC::SUCCESS;
     }
 
     default: {

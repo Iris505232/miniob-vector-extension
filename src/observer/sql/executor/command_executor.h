@@ -34,4 +34,8 @@ public:
   virtual ~CommandExecutor() = default;
 
   RC execute(SQLStageEvent *sql_event);
-};
+private:
+  RC drop_table(SQLStageEvent *sql_event);
+  RC alter_table(SQLStageEvent *sql_event);
+}; 
+

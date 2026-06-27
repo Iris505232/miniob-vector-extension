@@ -15,6 +15,9 @@ See the Mulan PSL v2 for more details. */
 #include "sql/expr/expression.h"
 #include "sql/expr/tuple.h"
 #include "sql/expr/arithmetic_operator.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cctype>
 
 using namespace std;
 
@@ -70,7 +73,239 @@ RC ValueExpr::get_column(Chunk &chunk, Column &column)
   column.init(value_, chunk.rows());
   return RC::SUCCESS;
 }
+////////////////////////////////////////////////////////////////////////////////
+// FunctionExpr
 
+bool FunctionExpr::equal(const Expression &other) const
+{
+  if (this == &other) {
+    return true;
+  }
+
+  if (other.type() != ExprType::FUNCTION) {
+    return false;
+  }
+
+  const auto &other_function = static_cast<const FunctionExpr &>(other);
+
+  if (function_type_ != other_function.function_type_) {
+    return false;
+  }
+
+  if (arguments_.size() != other_function.arguments_.size()) {
+    return false;
+  }
+
+  for (size_t i = 0; i < arguments_.size(); i++) {
+    if (!arguments_[i]->equal(*other_function.arguments_[i])) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * 去除距离算法名称两侧空格，并转换成大写。
+ */
+static string normalize_distance_method(string method)
+{
+  while (!method.empty() && std::isspace(static_cast<unsigned char>(method.front()))) {
+    method.erase(method.begin());
+  }
+
+  while (!method.empty() && std::isspace(static_cast<unsigned char>(method.back()))) {
+    method.pop_back();
+  }
+
+  std::transform(method.begin(), method.end(), method.begin(), [](unsigned char ch) {
+    return static_cast<char>(std::toupper(ch));
+  });
+
+  return method;
+}
+
+RC FunctionExpr::get_value(const Tuple &tuple, Value &result) const
+{
+  vector<Value> argument_values;
+  argument_values.reserve(arguments_.size());
+
+  for (const unique_ptr<Expression> &argument : arguments_) {
+    if (argument == nullptr) {
+      LOG_WARN("function argument is null");
+      return RC::INTERNAL;
+    }
+
+    Value argument_value;
+    RC rc = argument->get_value(tuple, argument_value);
+    if (rc != RC::SUCCESS) {
+      LOG_WARN("failed to evaluate function argument. function_type=%d, expr_type=%d, rc=%s",
+          static_cast<int>(function_type_), static_cast<int>(argument->type()), strrc(rc));
+      return rc;
+    }
+
+    argument_values.emplace_back(std::move(argument_value));
+  }
+
+  return calc_function(argument_values, result);
+}
+
+RC FunctionExpr::try_get_value(Value &result) const
+{
+  vector<Value> argument_values;
+  argument_values.reserve(arguments_.size());
+
+  for (const unique_ptr<Expression> &argument : arguments_) {
+    if (argument == nullptr) {
+      LOG_WARN("function argument is null");
+      return RC::INTERNAL;
+    }
+
+    Value argument_value;
+    RC rc = argument->try_get_value(argument_value);
+    if (rc != RC::SUCCESS) {
+      LOG_WARN("failed to evaluate constant function argument. function_type=%d, expr_type=%d, rc=%s",
+          static_cast<int>(function_type_), static_cast<int>(argument->type()), strrc(rc));
+      return rc;
+    }
+
+    argument_values.emplace_back(std::move(argument_value));
+  }
+
+  return calc_function(argument_values, result);
+}
+
+RC FunctionExpr::calc_function(const vector<Value> &argument_values, Value &result) const
+{
+  switch (function_type_) {
+    case Type::VECTOR_TO_STRING: {
+      if (argument_values.size() != 1) {
+        LOG_WARN("VECTOR_TO_STRING expects one argument, actual=%d",
+            static_cast<int>(argument_values.size()));
+        return RC::INVALID_ARGUMENT;
+      }
+
+      const Value &vector_value = argument_values[0];
+      if (vector_value.attr_type() != AttrType::VECTORS) {
+        LOG_WARN("VECTOR_TO_STRING requires VECTOR, actual=%s",
+            attr_type_to_string(vector_value.attr_type()));
+        return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+      }
+
+      const int element_size = static_cast<int>(sizeof(float));
+      if (vector_value.data() == nullptr || vector_value.length() <= 0 ||
+          vector_value.length() % element_size != 0) {
+        LOG_WARN("invalid VECTOR value. length=%d, data=%p",
+            vector_value.length(), vector_value.data());
+        return RC::INVALID_ARGUMENT;
+      }
+
+      string text;
+      RC rc = DataType::type_instance(AttrType::VECTORS)->to_string(vector_value, text);
+      if (rc != RC::SUCCESS) {
+        LOG_WARN("failed to convert VECTOR to string. rc=%s", strrc(rc));
+        return rc;
+      }
+
+      result.set_string(text.c_str(), static_cast<int>(text.size()));
+      return RC::SUCCESS;
+    }
+
+    case Type::DISTANCE: {
+      if (argument_values.size() != 3) {
+        LOG_WARN("DISTANCE expects three arguments, actual=%d",
+            static_cast<int>(argument_values.size()));
+        return RC::INVALID_ARGUMENT;
+      }
+
+      const Value &left   = argument_values[0];
+      const Value &right  = argument_values[1];
+      const Value &method = argument_values[2];
+
+      if (left.attr_type() != AttrType::VECTORS || right.attr_type() != AttrType::VECTORS) {
+        LOG_WARN("the first two DISTANCE arguments must be VECTOR");
+        return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+      }
+
+      if (method.attr_type() != AttrType::CHARS) {
+        LOG_WARN("the third DISTANCE argument must be CHAR");
+        return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+      }
+
+      const int element_size = static_cast<int>(sizeof(float));
+      if (left.data() == nullptr || right.data() == nullptr ||
+          left.length() <= 0 || right.length() <= 0 ||
+          left.length() % element_size != 0 || right.length() % element_size != 0) {
+        LOG_WARN("invalid VECTOR binary length. left=%d, right=%d",
+            left.length(), right.length());
+        return RC::INVALID_ARGUMENT;
+      }
+
+      if (left.length() != right.length()) {
+        LOG_WARN("DISTANCE vector dimension mismatch. left_dim=%d, right_dim=%d",
+            left.get_vector_dim(), right.get_vector_dim());
+        return RC::INVALID_ARGUMENT;
+      }
+
+      const float *left_data  = left.get_vector();
+      const float *right_data = right.get_vector();
+      const int dimension     = left.get_vector_dim();
+      if (left_data == nullptr || right_data == nullptr || dimension <= 0) {
+        return RC::INVALID_ARGUMENT;
+      }
+
+      string method_name(method.data(), static_cast<size_t>(method.length()));
+      method_name = normalize_distance_method(std::move(method_name));
+
+      double dot           = 0.0;
+      double left_norm_sq  = 0.0;
+      double right_norm_sq = 0.0;
+      double sum_sq        = 0.0;
+
+      for (int i = 0; i < dimension; i++) {
+        const double left_element  = static_cast<double>(left_data[i]);
+        const double right_element = static_cast<double>(right_data[i]);
+        const double difference    = left_element - right_element;
+
+        dot += left_element * right_element;
+        left_norm_sq += left_element * left_element;
+        right_norm_sq += right_element * right_element;
+        sum_sq += difference * difference;
+      }
+
+      double function_result = 0.0;
+      if (method_name == "EUCLIDEAN" || method_name == "L2" || method_name == "L2_DISTANCE") {
+        function_result = std::sqrt(sum_sq);
+      } else if (method_name == "DOT" || method_name == "INNER_PRODUCT") {
+        function_result = dot;
+      } else if (method_name == "COSINE" || method_name == "COSINE_DISTANCE") {
+        constexpr double kNormEpsilon = 1e-12;
+        const bool left_is_zero  = left_norm_sq <= kNormEpsilon;
+        const bool right_is_zero = right_norm_sq <= kNormEpsilon;
+
+        if (left_is_zero && right_is_zero) {
+          function_result = 0.0;
+        } else if (left_is_zero || right_is_zero) {
+          function_result = 1.0;
+        } else {
+          double cosine_similarity =
+              dot / (std::sqrt(left_norm_sq) * std::sqrt(right_norm_sq));
+          cosine_similarity = std::max(-1.0, std::min(1.0, cosine_similarity));
+          function_result = 1.0 - cosine_similarity;
+        }
+      } else {
+        LOG_WARN("unsupported distance method: %s", method_name.c_str());
+        return RC::INVALID_ARGUMENT;
+      }
+
+      result.set_float(static_cast<float>(function_result));
+      return RC::SUCCESS;
+    }
+  }
+
+  LOG_WARN("unsupported function type: %d", static_cast<int>(function_type_));
+  return RC::UNIMPLEMENTED;
+}
 /////////////////////////////////////////////////////////////////////////////////
 CastExpr::CastExpr(unique_ptr<Expression> child, AttrType cast_type) : child_(std::move(child)), cast_type_(cast_type)
 {}
@@ -141,9 +376,44 @@ ComparisonExpr::~ComparisonExpr() {}
 
 RC ComparisonExpr::compare_value(const Value &left, const Value &right, bool &result) const
 {
-  RC  rc         = RC::SUCCESS;
+  RC rc = RC::SUCCESS;
+  result = false;
+
+  const bool left_is_vector  = left.attr_type() == AttrType::VECTORS;
+  const bool right_is_vector = right.attr_type() == AttrType::VECTORS;
+
+  if (left_is_vector || right_is_vector) {
+    if (!(left_is_vector && right_is_vector)) {
+      LOG_WARN(
+          "VECTOR can only be compared with VECTOR. left_type=%s, right_type=%s",
+          attr_type_to_string(left.attr_type()),
+          attr_type_to_string(right.attr_type()));
+      return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+    }
+
+    if (comp_ != EQUAL_TO) {
+      LOG_WARN(
+          "VECTOR only supports equality comparison. comp=%d",
+          comp_);
+      return RC::INVALID_ARGUMENT;
+    }
+
+    const int element_size = static_cast<int>(sizeof(float));
+
+    if (left.length() <= 0 ||
+        right.length() <= 0 ||
+        left.length() % element_size != 0 ||
+        right.length() % element_size != 0 ||
+        left.length() != right.length()) {
+      LOG_WARN(
+          "invalid VECTOR length. left_len=%d, right_len=%d",
+          left.length(),
+          right.length());
+      return RC::INVALID_ARGUMENT;
+    }
+  }
+
   int cmp_result = left.compare(right);
-  result         = false;
   switch (comp_) {
     case EQUAL_TO: {
       result = (0 == cmp_result);
@@ -235,9 +505,12 @@ RC ComparisonExpr::eval(Chunk &chunk, vector<uint8_t> &select)
     return rc;
   }
   if (left_column.attr_type() != right_column.attr_type()) {
-    LOG_WARN("cannot compare columns with different types");
-    return RC::INTERNAL;
-  }
+  LOG_WARN(
+      "cannot compare columns with different types. left=%s, right=%s",
+      attr_type_to_string(left_column.attr_type()),
+      attr_type_to_string(right_column.attr_type()));
+  return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+}
   if (left_column.attr_type() == AttrType::INTS) {
     rc = compare_column<int>(left_column, right_column, select);
   } else if (left_column.attr_type() == AttrType::FLOATS) {
@@ -260,8 +533,29 @@ RC ComparisonExpr::eval(Chunk &chunk, vector<uint8_t> &select)
       }
       select[i] &= result ? 1 : 0;
     }
+  } 
+    else if (left_column.attr_type() == AttrType::VECTORS) {
+    int rows = 0;
+    if (left_column.column_type() == Column::Type::CONSTANT_COLUMN) {
+      rows = right_column.count();
+    } else {
+      rows = left_column.count();
+    }
 
-  } else {
+    for (int i = 0; i < rows; ++i) {
+      Value left_val = left_column.get_value(i);
+      Value right_val = right_column.get_value(i);
+
+      bool result = false;
+      rc = compare_value(left_val, right_val, result);
+      if (rc != RC::SUCCESS) {
+        LOG_WARN("failed to compare vector values. rc=%s", strrc(rc));
+        return rc;
+      }
+
+      select[i] &= result ? 1 : 0;
+    }
+  }else {
     LOG_WARN("unsupported data type %d", left_column.attr_type());
     return RC::INTERNAL;
   }

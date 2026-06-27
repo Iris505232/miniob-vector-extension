@@ -22,32 +22,89 @@ class FieldMeta;
 
 namespace Json {
 class Value;
-}  // namespace Json
+}
 
 /**
- * @brief 描述一个索引
- * @ingroup Index
- * @details 一个索引包含了表的哪些字段，索引的名称等。
- * 如果以后实现了多种类型的索引，还需要记录索引的类型，对应类型的一些元数据等
+ * @brief 索引元数据
  */
 class IndexMeta
 {
 public:
   IndexMeta() = default;
 
-  RC init(const char *name, const FieldMeta &field);
+  /**
+   * 保留普通索引旧接口，避免破坏已有调用。
+   */
+  RC init(
+      const char *name,
+      const FieldMeta &field);
+
+  /**
+   * 通用索引初始化接口。
+   */
+  RC init(
+      const char *name,
+      const FieldMeta &field,
+      const char *index_type,
+      const char *distance_type,
+      int lists,
+      int probes);
 
 public:
   const char *name() const;
   const char *field() const;
 
+  const char *index_type() const
+  {
+    return index_type_.c_str();
+  }
+
+  const char *distance_type() const
+  {
+    return distance_type_.c_str();
+  }
+
+  int lists() const
+  {
+    return lists_;
+  }
+
+  int probes() const
+  {
+    return probes_;
+  }
+
+  bool is_vector_index() const
+  {
+    return index_type_ == "ivfflat";
+  }
+
   void desc(ostream &os) const;
 
 public:
-  void      to_json(Json::Value &json_value) const;
-  static RC from_json(const TableMeta &table, const Json::Value &json_value, IndexMeta &index);
+  void to_json(Json::Value &json_value) const;
+
+  static RC from_json(
+      const TableMeta &table,
+      const Json::Value &json_value,
+      IndexMeta &index);
 
 protected:
-  string name_;   // index's name
-  string field_;  // field's name
+  string name_;
+  string field_;
+
+  /**
+   * bplus_tree 或 ivfflat。
+   */
+  string index_type_ = "bplus_tree";
+
+  /**
+   * 普通索引为空；
+   * 向量索引为 l2_distance、cosine_distance
+   * 或 inner_product。
+   */
+  string distance_type_;
+
+  int lists_  = 0;
+  int probes_ = 0;
 };
